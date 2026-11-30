@@ -68,6 +68,7 @@ def test_packet_loss_main_config():
     assert sum(l.p == 0 for l in cfg.losses) == 1  # agreement_drop の基準
     assert [s.name for s in cfg.schemes] == [
         "F+Sym", "D+Sym", "D+DZ", "D+DZ+S2", "D+DZ+S5", "D+DZ+RPS", "D+DZ+RPS3", "D+DZ+FEC10", "D+DZ+FEC25",
+        "D+DZ+G10", "D+DZ+G5", "D+DZ+ARQ1", "D+DZ+ARQ", "H264",
     ]
     assert all(s.p_step == "intra" for s in cfg.schemes)
     assert all(s.restorer is None for s in cfg.schemes)

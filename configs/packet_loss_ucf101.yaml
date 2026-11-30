@@ -63,6 +63,11 @@ devices:
 #   D+DZ+FEC10 / D+DZ+FEC25: FEC（パケット単位の消失訂正, Reed-Solomon 相当）。各フレームのデータ k パケットにパリティ
 #           m = ceil(fec·k) パケットを付け、落ちた数が m 以下ならクラウドでフレーム全体を復元する。パリティの分だけ送信量が増える。
 #           フレーム内で閉じた符号なので、フレーム単位の損失（frame）ではパリティも一緒に消えて効かない
+#   D+DZ+G10 / D+DZ+G5: GoP を 10 / 5 フレームに短くする（動画で定番のロス対策）。ロスの伝搬が短くなる代わりに I フレームが増えて送信量が増える
+#   D+DZ+ARQ1 / D+DZ+ARQ: ARQ（落ちたパケットの再送）。ARQ1 は 1 回まで、ARQ は全て届くまで再送する（arq: -1）。
+#           再送の分だけ送信量が増える（遅延は扱わないので、ARQ は一致率がロスなしに近づく。送信量で比べる）
+#   H264: 中間特徴のチャネルをタイル状に並べた画像を H.264（PyAV の libx264, B フレームなし, GoP は全体の gop）で送る。
+#           スライス 1 つを 1 パケットとして落とし、欠けた部分は ffmpeg の復号器が補う。bits の代わりに qp の一覧でループする
 #   ロス補修 net（D+DZ+R）はメイン実験では比べない。試すときは scripts/train_restorer.py で学習してから、次の行を足す:
 #     - {name: D+DZ+R, scheme: dpcm, p_quant: dz, restorer: checkpoints/restorer_resnet50_layer2.pt}
 schemes:
@@ -75,6 +80,11 @@ schemes:
   - {name: D+DZ+RPS3, scheme: dpcm, p_quant: dz, rps: true, feedback_delay: 3}   # NACK が 3 フレーム後に届く
   - {name: D+DZ+FEC10, scheme: dpcm, p_quant: dz, fec: 0.1}    # パリティ 10%（k=20 なら m=2）
   - {name: D+DZ+FEC25, scheme: dpcm, p_quant: dz, fec: 0.25}   # パリティ 25%（k=20 なら m=5）
+  - {name: D+DZ+G10, scheme: dpcm, p_quant: dz, gop: 10}       # GoP 10（30 フレームに I が 3 枚）
+  - {name: D+DZ+G5, scheme: dpcm, p_quant: dz, gop: 5}         # GoP 5（30 フレームに I が 6 枚）
+  - {name: D+DZ+ARQ1, scheme: dpcm, p_quant: dz, arq: 1}       # 落ちたパケットを 1 回だけ再送
+  - {name: D+DZ+ARQ, scheme: dpcm, p_quant: dz, arq: -1}       # 全て届くまで再送
+  - {name: H264, codec: h264, qp: [22, 27, 32, 37, 42]}        # 中間特徴を H.264 で送る（点は QP）
 
 bits: [2, 4, 6, 8]        # 論文 Table 8 と同じ
 gop: 30

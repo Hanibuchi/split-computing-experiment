@@ -7,6 +7,7 @@ Split Computing on Video Streams," IEEE Access, vol. 14, 2026.
 - :mod:`.coding`   : TemporalEncoder（端末）/ TemporalDecoder（クラウド）: FD / DwD / DPCM（多系列・NACK による参照フレーム選択 RPS）
 - :mod:`.packet`   : パケット分割（固定長 / パケットごとの適応算術符号）、FEC（パケット単位の消失訂正）と損失モデル（Bernoulli / Gilbert-Elliott / フレーム単位）
 - :mod:`.restore`  : ロスで欠けた特徴をクラウド側で補う、モデル共通のロス補修 net（D+DZ+R）
+- :mod:`.videocodec` : 比較手法 H264（中間特徴をタイル状に並べて H.264 で送る。PyAV が必要なので、ここでは import しない）
 """
 
 from .coding import EncodedFrame, TemporalDecoder, TemporalEncoder

@@ -128,6 +128,8 @@ class PacketLayout:
     bytes: int
     #: 一番大きいパケットのバイト数（ヘッダ込み。FEC のパリティパケットの長さ）
     max_bytes: int = 0
+    #: 各パケットのバイト数（ヘッダ込み。長さ num_packets の int64。ARQ で再送したパケットの送信量を数える用）
+    packet_bytes: torch.Tensor | None = None
 
 
 def adaptive_code_bits(counts: torch.Tensor, alpha: float = AC_ALPHA) -> torch.Tensor:
@@ -193,7 +195,7 @@ def entropy_layout(idx: torch.Tensor, bits: int, mtu: int = 1400, interleave: bo
             code = adaptive_code_bits(counts, alpha)
             if bool((code <= payload_bits).all()):
                 sizes = _ac_packet_bytes(code)
-                return PacketLayout(assign, P, int(sizes.sum()), int(sizes.max()))
+                return PacketLayout(assign, P, int(sizes.sum()), int(sizes.max()), sizes)
             P = min(n, max(P + 1, math.ceil(P * 1.02)))
 
     sizes, code_bits = [], []
@@ -212,7 +214,7 @@ def entropy_layout(idx: torch.Tensor, bits: int, mtu: int = 1400, interleave: bo
         W = m + m // 4 + 64  # 次のパケットも同じくらい入ると見込む
     assign = torch.repeat_interleave(torch.arange(len(sizes)), torch.tensor(sizes))
     packet_bytes = _ac_packet_bytes(torch.tensor(code_bits, dtype=torch.float64))
-    return PacketLayout(assign, len(sizes), int(packet_bytes.sum()), int(packet_bytes.max()))
+    return PacketLayout(assign, len(sizes), int(packet_bytes.sum()), int(packet_bytes.max()), packet_bytes)
 
 
 # ---------------------------------------------------------------------------

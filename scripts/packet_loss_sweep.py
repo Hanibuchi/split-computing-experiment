@@ -15,6 +15,12 @@ NACK として返し（feedback_delay フレーム後に端末に届く）、端
 （例: D+DZ+RPS / D+DZ+RPS3）。フィードバックは壊れたフレームの番号だけなので、端末→クラウドの送信量は増えない。
 方式に fec: r を指定すると FEC（パケット単位の消失訂正, Reed-Solomon 相当）になる: 各フレームのデータ k パケットに
 パリティ m = ceil(r·k) パケットを付けて送り、落ちた数が m 以下ならクラウドでフレーム全体を復元する（例: D+DZ+FEC10 / D+DZ+FEC25）。
+方式に arq: K を指定すると ARQ（落ちたパケットの再送）になる: 落ちたデータパケットだけを最大 K 回（-1 なら全て届くまで）送り直し、
+再送の分だけ送信量が増える（例: D+DZ+ARQ1 / D+DZ+ARQ）。遅延は扱わない。
+方式に gop: n を指定すると、その方式だけ GoP 長を n にする（例: D+DZ+G10 / D+DZ+G5）。
+方式に codec: h264 を指定すると、中間特徴をタイル状に並べた画像を H.264（PyAV の libx264）で送る（例: H264。
+splitcomp.temporal.videocodec）。スライス 1 つを 1 パケットとして落とし、欠けた部分は ffmpeg の復号器が補う。
+bits の代わりに方式の qp の一覧でループし、results.csv の qp 列に QP が入る（bits 列は空欄）。
 
 端末側の符号化（I/P の判定・差分の計算・量子化・エントロピー・パケット分割）はロスによらないので、
 クリップごとに (方式, ビット数) ごとに 1 回だけ行い、その結果を全ての損失条件・シードで使い回す。
@@ -59,6 +65,9 @@ tail のデバイスが cpu 以外（cuda / mps）のときと --workers 1 の�
     # モデルごとに別々に実行する（時間制限のある計算機向け）。結果は scripts/merge_results.py でまとめる
     python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101.yaml --list-targets
     python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101.yaml --target resnet50
+
+    # GoP 短縮・ARQ・H.264 を RPS と比べる
+    python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.yaml --scheme D+DZ --scheme D+DZ+RPS --scheme D+DZ+G10 --scheme D+DZ+ARQ1 --scheme D+DZ+ARQ --scheme H264
 
     # FEC（パリティ 10% / 25%）を通常の D+DZ と比べる
     python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.yaml --scheme D+DZ --scheme D+DZ+FEC10 --scheme D+DZ+FEC25
@@ -139,6 +148,8 @@ class _Accumulator:
         #: FEC: 送ったデータパケット数と、FEC で復元できずに残ったデータパケットのロス数
         self.data_packets = 0
         self.residual_lost = 0
+        #: ARQ: 再送したパケット数
+        self.retx_packets = 0
         #: P フレームの要素数と、そのうちインデックスが範囲の端 ±2^(b−1)（飽和）になった要素数
         self.p_elements = 0
         self.p_clamped = 0
@@ -173,12 +184,22 @@ class EncodedClip:
         self.bits = bits
 
 
+def scheme_gop(cfg, scheme) -> int:
+    """方式の GoP 長（方式に gop があればそれ、無ければ全体の gop）。"""
+    return scheme.gop if scheme.gop is not None else cfg.gop
+
+
+def scheme_rates(cfg, scheme) -> list[int]:
+    """方式のレートの設定の一覧（codec を使う方式は qp、それ以外は全体の bits）。"""
+    return list(scheme.qp) if scheme.codec else list(cfg.bits)
+
+
 def make_encoder(cfg, scheme, bits, rps: bool = False) -> TemporalEncoder:
     """方式の設定から端末側の符号化器を作る（rps=True なら NACK を受けて参照を選ぶ）。"""
     return TemporalEncoder(
         scheme.scheme,
         bits,
-        cfg.gop,
+        scheme_gop(cfg, scheme),
         scheme.p_quant,
         clip=scheme.clip,
         streams=scheme.streams,
@@ -190,7 +211,9 @@ def make_encoder(cfg, scheme, bits, rps: bool = False) -> TemporalEncoder:
 
 def encoding_key(scheme, bits) -> tuple:
     """端末側の符号化を決める設定（同じキーの方式は、フィードバックなしの符号化を使い回せる）。"""
-    return (scheme.scheme, scheme.p_quant, scheme.streams, scheme.clip, scheme.p_step, scheme.p_step_scale, bits)
+    if scheme.codec:
+        return (scheme.codec, scheme.gop, bits)
+    return (scheme.scheme, scheme.p_quant, scheme.streams, scheme.clip, scheme.p_step, scheme.p_step_scale, scheme.gop, bits)
 
 
 def encode_clip(feats, cfg, scheme, bits) -> EncodedClip:
@@ -204,20 +227,35 @@ def encode_clip(feats, cfg, scheme, bits) -> EncodedClip:
     return EncodedClip(frames, entropy=[entropy_bits(f.idx) for f in frames], layouts=layouts, bits=bits)
 
 
-def _transmit(layout: PacketLayout, loss, fec: float, acc: _Accumulator, frame=None, bits: int = 0) -> np.ndarray:
-    """1 フレームのパケット（と FEC のパリティ）を送ってロスを起こし、FEC で復元した後のデータパケットのロスを返す。
+def _transmit(layout: PacketLayout, loss, fec: float, acc: _Accumulator, frame=None, bits: int = 0, arq: int = 0) -> np.ndarray:
+    """1 フレームのパケット（と FEC のパリティ）を送ってロスを起こし、FEC・ARQ で復元した後のデータパケットのロスを返す。
 
     データ k パケットの後にパリティ m = ceil(fec·k) パケットを続けて送る（fec = 0 なら m = 0 で、drop を k 個分呼ぶだけ）。
     パリティパケットの長さは一番長いデータパケットと同じとして送信量に足す。
+    arq ≠ 0 なら、落ちたデータパケットだけを再送する（1 回の再送ごとに、まだ落ちているパケットを全て送り直して drop を呼ぶ）。
+    最大 arq 回（-1 なら全て届くまで）くり返し、再送したパケットの長さを送信量に足す。再送の要求は 1 回ごとに NACK 1 つと数える。
+    再送も同じ損失モデルで落ちる（損失モデルの状態は送った順に進むので、Gilbert-Elliott では再送もバーストに巻き込まれうる）。
     frame（EncodedFrame）と bits を渡すと、P フレームの飽和率・送信量と 1 フレームの最大送信量も集計する。
     """
     k = layout.num_packets
     m = fec_parity(k, fec)
     lost = loss.drop(k + m)
     lost_data = fec_recover(lost, k) if m else lost
-    acc.lost_packets += int(lost.sum())  # 通信路での損失（パリティを含む）
+    acc.lost_packets += int(lost.sum())  # 通信路での損失（パリティ・再送を含む）
     acc.packets += k + m
     nbytes = layout.bytes + m * layout.max_bytes
+    rounds = 0
+    while arq and lost_data.any() and (arq < 0 or rounds < arq):
+        resend = np.flatnonzero(lost_data)
+        relost = loss.drop(len(resend))
+        lost_data = lost_data.copy()
+        lost_data[resend] = relost
+        acc.lost_packets += int(relost.sum())
+        acc.packets += len(resend)
+        acc.retx_packets += len(resend)
+        acc.nacks += 1
+        nbytes += int(layout.packet_bytes[torch.from_numpy(resend)].sum())
+        rounds += 1
     acc.bytes += nbytes
     acc.max_frame_bytes = max(acc.max_frame_bytes, nbytes)
     if frame is not None and frame.kind == "P":
@@ -242,6 +280,7 @@ _COUNT_FIELDS = (
     "parity_packets",
     "data_packets",
     "residual_lost",
+    "retx_packets",
     "p_elements",
     "p_clamped",
     "p_frames",
@@ -307,7 +346,7 @@ def _evaluate(parts: list, feats, ref_pred, tail, tail_dev) -> list[_CondResult]
 
 
 @torch.no_grad()
-def _decode_recon(encoded: EncodedClip, feats, cfg, loss_cfg, seed, clip, acc: _Accumulator, restorer=None, fec: float = 0.0):
+def _decode_recon(encoded: EncodedClip, feats, cfg, loss_cfg, seed, clip, acc: _Accumulator, restorer=None, fec: float = 0.0, arq: int = 0):
     """符号化済みの 1 クリップにロスを起こして復号し、(復元した特徴, フレームごとのエントロピーの list) を返す。
 
     送信量などの整数の集計値は acc に加算する。損失の乱数はクリップとシードで決まり、フレームごとに drop を 1 回呼ぶ。
@@ -318,23 +357,51 @@ def _decode_recon(encoded: EncodedClip, feats, cfg, loss_cfg, seed, clip, acc: _
     recon = torch.empty_like(feats)
     entropies = []
     for t, (frame, layout) in enumerate(zip(encoded.frames, encoded.layouts)):
-        lost = _transmit(layout, loss, fec, acc, frame, encoded.bits)
+        lost = _transmit(layout, loss, fec, acc, frame, encoded.bits, arq)
         recon[t] = dec.decode(frame, received_mask(lost, layout.assign) if lost.any() else None)
         entropies.append(encoded.entropy[t])
     return recon, entropies
 
 
+def encode_codec_clip(feats, cfg, scheme, qp: int):
+    """codec（H.264）の方式で 1 クリップを符号化する（ロスによらないので、全ての損失条件で使い回す）。"""
+    from splitcomp.temporal.videocodec import H264FeatureCodec
+
+    return H264FeatureCodec(qp, scheme_gop(cfg, scheme), cfg.mtu).encode(feats)
+
+
+@torch.no_grad()
+def _codec_recon(encoded, feats, cfg, scheme, loss_cfg, seed, clip, acc: _Accumulator):
+    """codec（H.264）で符号化済みの 1 クリップにロスを起こして復号し、(復元した特徴, フレームごとのエントロピーの list) を返す。
+
+    スライス 1 つ = 1 パケットとして :func:`_transmit` でロスを起こす（FEC・ARQ も同じように使える）。
+    エントロピーの列には、スライスのペイロードの 1 要素あたりのビット数を入れる。
+    """
+    from splitcomp.temporal.videocodec import decode_h264
+
+    loss = build_loss_model(loss_cfg, _clip_seed(seed, clip))
+    lost_all = []
+    for frame in encoded.frames:
+        lost = _transmit(frame.layout, loss, scheme.fec, acc, None, 0, scheme.arq)
+        lost_all.append(lost if lost.any() else None)
+    recon = decode_h264(encoded, lost_all)
+    numel = math.prod(encoded.shape)
+    entropies = [sum(len(s) for s in f.slices) * 8 / numel for f in encoded.frames]
+    return recon, entropies
+
+
 def decode_clip(
-    encoded: EncodedClip, feats, ref_pred, tail, tail_dev, cfg, loss_cfg, seed, clip, acc: _Accumulator, restorer=None, fec: float = 0.0
+    encoded: EncodedClip, feats, ref_pred, tail, tail_dev, cfg, loss_cfg, seed, clip, acc: _Accumulator, restorer=None, fec: float = 0.0, arq: int = 0
 ) -> None:
     """符号化済みの 1 クリップにロスを起こして復号し、tail を通して acc に加算する。
 
     損失の乱数はクリップとシードで決まり、フレームごとに drop を 1 回呼ぶので、条件ごとに独立に再現できる。
     restorer（LossRestorer）を渡すと、P フレームでロスが起きたときに欠けた要素を補う。
     fec > 0 なら、各フレームにパリティを付けて送り、落ちた数がパリティ数以下ならクラウドで全て復元する（:func:`_transmit`）。
+    arq ≠ 0 なら、落ちたパケットを再送する（:func:`_transmit`）。
     """
     part = _Accumulator(cfg.gop)
-    recon, entropies = _decode_recon(encoded, feats, cfg, loss_cfg, seed, clip, part, restorer, fec)
+    recon, entropies = _decode_recon(encoded, feats, cfg, loss_cfg, seed, clip, part, restorer, fec, arq)
     (res,) = _evaluate([(part, recon, entropies)], feats, ref_pred, tail, tail_dev)
     _apply(acc, res, cfg)
 
@@ -377,7 +444,7 @@ def _rps_recon(
             frame, layout, entropy = encoded.frames[t], encoded.layouts[t], encoded.entropy[t]
         else:
             layout, entropy = _layout_cached(frame.idx, bits, cfg, layout_cache)
-        lost = _transmit(layout, loss, scheme.fec, acc, frame, bits)
+        lost = _transmit(layout, loss, scheme.fec, acc, frame, bits, scheme.arq)
         recon[t] = dec.decode(frame, received_mask(lost, layout.assign) if lost.any() else None)
         if lost.any():
             arriving[t + scheme.feedback_delay].append(t)
@@ -457,6 +524,8 @@ def _init_worker(cfg, tail, tail_dev, restorers: dict, conditions: list, threads
 def _run_task(clip: int, scheme_index: int, bits: int, feats, ref_pred) -> list[_CondResult]:
     """1 クリップの (方式, ビット数) 1 組を、全ての損失条件・シードについて処理し、条件の順に結果を返す。
 
+    codec（H.264）の方式では bits の位置に QP が入る。
+
     符号化（損失条件によらないので 1 回）→ 条件ごとの復号（RPS は符号化と復号を交互に行う閉ループ）→ tail（全条件まとめて 1 回）。
     """
     w = _WORKER
@@ -470,7 +539,11 @@ def _run_task(clip: int, scheme_index: int, bits: int, feats, ref_pred) -> list[
     if enc_clip != clip:
         encodings = {}
         w["encodings"] = (clip, encodings)
-    encoded = encodings.get(enc_key) or encode_clip(feats, cfg, scheme, bits)
+    if scheme.codec:
+        # codec（H.264）の方式: bits の代わりに QP。符号化はロスによらないので 1 回だけ
+        encoded = encodings.get(enc_key) or encode_codec_clip(feats, cfg, scheme, bits)
+    else:
+        encoded = encodings.get(enc_key) or encode_clip(feats, cfg, scheme, bits)
     if enc_key in w["reused_encodings"]:
         encodings[enc_key] = encoded
 
@@ -479,10 +552,12 @@ def _run_task(clip: int, scheme_index: int, bits: int, feats, ref_pred) -> list[
     parts = []
     for loss_cfg, seed in w["conditions"]:
         part = _Accumulator(cfg.gop)
-        if scheme.rps:
+        if scheme.codec:
+            recon, entropies = _codec_recon(encoded, feats, cfg, scheme, loss_cfg, seed, clip, part)
+        elif scheme.rps:
             recon, entropies = _rps_recon(feats, cfg, scheme, bits, loss_cfg, seed, clip, part, restorer, encoded, layout_cache)
         else:
-            recon, entropies = _decode_recon(encoded, feats, cfg, loss_cfg, seed, clip, part, restorer, scheme.fec)
+            recon, entropies = _decode_recon(encoded, feats, cfg, loss_cfg, seed, clip, part, restorer, scheme.fec, scheme.arq)
         parts.append((part, recon, entropies))
     return _evaluate(parts, feats, ref_pred, w["tail"], w["tail_dev"])
 
@@ -614,7 +689,8 @@ def finished_targets(run_dir: Path, cfg: PacketLossConfig) -> set[str]:
 
     チェックポイントの無い旧バージョンの実行フォルダでも、これで終わったモデルが分かる。
     """
-    expected = len(cfg.schemes) * len(cfg.bits) * len(cfg.losses)
+    # codec（H.264）の方式は bits の代わりに qp の数だけ行が出る
+    expected = sum(len(scheme_rates(cfg, s)) for s in cfg.schemes) * len(cfg.losses)
     counts = Counter(_row_target(r) for r in _read_jsonl(run_dir / "results.jsonl"))
     return {name for name, n in counts.items() if n >= expected}
 
@@ -731,6 +807,26 @@ def main() -> None:
             raise SystemExit(f"方式 {s.name}: rps は fd 以外で、feedback_delay は 1 以上にしてください")
         if s.fec < 0:
             raise SystemExit(f"方式 {s.name}: fec（パリティの比率）は 0 以上にしてください: {s.fec}")
+        if s.arq < -1:
+            raise SystemExit(f"方式 {s.name}: arq（再送の最大回数）は 0 以上か、無制限の -1 にしてください: {s.arq}")
+        if s.arq and (s.fec or s.rps):
+            # rps と併用すると、nacks_per_frame に再送の要求と RPS の NACK が混ざるので禁止する
+            raise SystemExit(f"方式 {s.name}: arq は fec / rps と併用できません")
+        if s.arq < 0 and any(l.p >= 1 for l in cfg.losses):
+            raise SystemExit(f"方式 {s.name}: 損失率 1 の条件があると、arq: -1（全て届くまで再送）が終わりません")
+        if s.qp is not None and s.codec is None:
+            raise SystemExit(f"方式 {s.name}: qp は codec を使う方式でだけ指定できます")
+        if s.gop is not None and s.gop < 1:
+            raise SystemExit(f"方式 {s.name}: gop は 1 以上にしてください: {s.gop}")
+        if s.codec is not None:
+            if s.codec != "h264":
+                raise SystemExit(f"方式 {s.name}: codec は h264 だけ使えます: {s.codec!r}")
+            if not isinstance(s.qp, list) or not s.qp:
+                raise SystemExit(f"方式 {s.name}: codec を使う方式には qp の一覧（例: [22, 27, 32, 37, 42]）が必要です")
+            if any(not isinstance(q, int) or not 0 <= q <= 51 for q in s.qp):
+                raise SystemExit(f"方式 {s.name}: qp は 0〜51 の整数にしてください: {s.qp}")
+            if s.rps or s.restorer or s.streams != 1:
+                raise SystemExit(f"方式 {s.name}: codec を使う方式では rps / restorer / streams は使えません")
         if s.restorer and not Path(s.restorer).exists():
             raise SystemExit(
                 f"方式 {s.name} のロス補修 net {s.restorer} がありません。先に scripts/train_restorer.py で学習するか、"
@@ -780,7 +876,7 @@ def main() -> None:
 
     # 複数の方式で同じになる符号化（方式, P の量子化, 系列数, ビット数）。1 プロセスで動かすときは、クリップごとに 1 回だけ符号化して
     # 使い回す（RPS も、NACK を受けるまではフィードバックなしと同じ符号化なので、その分を使い回す）
-    enc_count = Counter(encoding_key(s, b) for s in cfg.schemes for b in cfg.bits)
+    enc_count = Counter(encoding_key(s, b) for s in cfg.schemes for b in scheme_rates(cfg, s))
     reused_encodings = frozenset(key for key, n in enc_count.items() if n > 1)
 
     dataset = build_dataset(cfg.data)
@@ -793,7 +889,8 @@ def main() -> None:
             conditions.append((loss_cfg, seed))
 
     # 1 クリップのタスク = (方式の番号, ビット数)。結果はこの順（以前の版のループの順）に足し込む
-    tasks = [(si, bits) for si in range(len(cfg.schemes)) for bits in cfg.bits]
+    # codec（H.264）の方式は、ビット数の代わりに方式の QP の一覧でループする
+    tasks = [(si, bits) for si in range(len(cfg.schemes)) for bits in scheme_rates(cfg, cfg.schemes[si])]
     # 投入は重い RPS（損失条件ごとに符号化し直す）から先にする（待ち時間を減らすため。結果の順には影響しない）
     submit_order = sorted(range(len(tasks)), key=lambda i: not cfg.schemes[tasks[i][0]].rps)
 
@@ -880,7 +977,7 @@ def main() -> None:
             (run_dir / CHECKPOINT).unlink(missing_ok=True)
         summary = list(writer.rows)  # 再開した場合は前回分も含めて表示する
 
-    cols = ["model", "split_point", "scheme", "bits", "loss", "agreement", "agreement_drop", "feature_mse", "loss_rate", "entropy_bpe"]
+    cols = ["model", "split_point", "scheme", "bits", "qp", "loss", "agreement", "agreement_drop", "feature_mse", "loss_rate", "entropy_bpe"]
     print("\n" + format_table(summary, cols))
     print(f"\n全結果: {run_dir / 'results.csv'}\nGoP 位置ごと: {run_dir / 'gop_curve.csv'}")
 
@@ -906,17 +1003,20 @@ def _summarize(cfg: PacketLossConfig, target, shape, accs) -> tuple[list[dict], 
                 "split_point": target.split_point,
                 "feature_shape": "x".join(map(str, shape)),
                 "scheme": scheme,
-                "bits": bits,
-                "streams": sc.streams,  # 多系列 DPCM の系列数（1 = 通常）
+                "bits": None if sc.codec else bits,
+                "qp": bits if sc.codec else None,  # codec（H.264）の方式の QP（それ以外は空欄）
+                "codec": sc.codec,  # 中間特徴を送るのに使った動画コーデック（空欄 = 本基盤の量子化と算術符号化）
+                "streams": sc.streams if not sc.codec else None,  # 多系列 DPCM の系列数（1 = 通常）
                 "rps": sc.rps,  # NACK による参照フレーム選択（RPS）
                 "feedback_delay": sc.feedback_delay if sc.rps else None,  # NACK が届くまでのフレーム数
                 "fec_rate": sc.fec,  # FEC のパリティの比率 r（0 = FEC なし）
-                "clip": sc.clip,  # 量子化の範囲 R の決め方（p99 / max）
-                # P フレームの q の決め方（adaptive / intra）。fd は P フレームが無いので空欄
-                "p_step": sc.p_step if sc.scheme != "fd" else None,
-                "p_step_scale": sc.p_step_scale if sc.p_step == "intra" and sc.scheme != "fd" else None,  # intra の倍率
+                "arq": sc.arq,  # ARQ の再送の最大回数（0 = なし、-1 = 無制限）
+                "clip": sc.clip if not sc.codec else None,  # 量子化の範囲 R の決め方（p99 / max）。codec の方式は空欄
+                # P フレームの q の決め方（adaptive / intra）。fd と codec の方式は空欄
+                "p_step": sc.p_step if sc.scheme != "fd" and not sc.codec else None,
+                "p_step_scale": sc.p_step_scale if sc.p_step == "intra" and sc.scheme != "fd" and not sc.codec else None,  # intra の倍率
                 "coding": "adaptive_ac",  # パケットの符号化（packet_loss_plot.py が古い固定長の結果と見分ける用）
-                "gop": cfg.gop,
+                "gop": scheme_gop(cfg, sc),
                 "loss": loss,
                 "loss_model": lc.name,
                 "loss_p": lc.p,
@@ -939,10 +1039,13 @@ def _summarize(cfg: PacketLossConfig, target, shape, accs) -> tuple[list[dict], 
                 # （loss_rate はパリティを含む通信路での損失率。FEC なしでは両者は一致する）
                 "parity_packets_per_frame": sum(a.parity_packets for a in group) / frames,
                 "residual_loss_rate": sum(a.residual_lost for a in group) / max(1, sum(a.data_packets for a in group)),
+                # ARQ: 1 フレームあたりの再送したパケット数（再送の要求は nacks_per_frame に数える）
+                "retx_per_frame": sum(a.retx_packets for a in group) / frames,
                 # P フレームの量子化インデックスのうち、範囲の端 ±2^(b−1) に張り付いた（飽和した）要素の割合
-                "clamp_rate": sum(a.p_clamped for a in group) / max(1, sum(a.p_elements for a in group)),
+                # （codec の方式では数えないので空欄）
+                "clamp_rate": sum(a.p_clamped for a in group) / max(1, sum(a.p_elements for a in group)) if not sc.codec else None,
                 # P フレーム 1 枚あたりの送信量と、1 フレームの送信量の最大値（I フレームとの差・ピークの大きさを見る用）
-                "p_bytes_per_frame": sum(a.p_bytes for a in group) / max(1, sum(a.p_frames for a in group)),
+                "p_bytes_per_frame": sum(a.p_bytes for a in group) / max(1, sum(a.p_frames for a in group)) if not sc.codec else None,
                 "max_frame_bytes": max(a.max_frame_bytes for a in group),
             }
         )
@@ -957,7 +1060,8 @@ def _summarize(cfg: PacketLossConfig, target, shape, accs) -> tuple[list[dict], 
                     "model": target.model.name,
                     "split_point": target.split_point,
                     "scheme": scheme,
-                    "bits": bits,
+                    "bits": None if sc.codec else bits,
+                    "qp": bits if sc.codec else None,
                     "loss": loss,
                     "gop_position": t,
                     "num_frames": int(pos_count[t]),
@@ -967,9 +1071,9 @@ def _summarize(cfg: PacketLossConfig, target, shape, accs) -> tuple[list[dict], 
             )
 
     # 同じ方式・ビット数でロスがない場合（損失率 0 の条件があれば）との差
-    no_loss = {(r["scheme"], r["bits"]): r["agreement"] for r in rows if r["loss_p"] == 0}
+    no_loss = {(r["scheme"], r["bits"], r["qp"]): r["agreement"] for r in rows if r["loss_p"] == 0}
     for r in rows:
-        base = no_loss.get((r["scheme"], r["bits"]))
+        base = no_loss.get((r["scheme"], r["bits"], r["qp"]))
         r["agreement_drop"] = base - r["agreement"] if base is not None else None
     return rows, curve
 
