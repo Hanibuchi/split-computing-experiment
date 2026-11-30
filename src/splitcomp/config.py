@@ -196,6 +196,18 @@ class TemporalSchemeConfig:
     #: FEC（パケット単位の消失訂正, Reed-Solomon 相当）のパリティの比率 r。各フレームのデータ k パケットに
     #: パリティ m = ceil(r·k) パケットを付け、落ちた数が m 以下ならフレーム全体を復元する（例: D+DZ+FEC10）。0 で FEC なし。
     fec: float = 0.0
+    #: ARQ（落ちたパケットの再送）の最大回数。落ちたデータパケットだけを送り直し、再送もまた同じ損失モデルで落ちる。
+    #: 0 で再送なし、-1 で全て届くまで再送する（例: D+DZ+ARQ1 / D+DZ+ARQ）。再送の分だけ送信量が増える（遅延は扱わない）。
+    #: fec とは併用できない。
+    arq: int = 0
+    #: この方式だけの GoP 長（None なら全体の gop）。全体の gop より短くすると I フレームが増え、ロスの伝搬が短くなる
+    #: 代わりに送信量が増える（例: D+DZ+G10 / D+DZ+G5）。GoP 内の位置ごとの集計（gop_curve）は全体の gop で数える。
+    gop: int | None = None
+    #: 中間特徴を既存の動画コーデックで送る（"h264" のみ。splitcomp.temporal.videocodec）。None なら本基盤の量子化と
+    #: パケットごとの算術符号化。指定すると scheme / p_quant / streams などは使わず、bits の代わりに qp でループする（例: H264）。
+    codec: str | None = None
+    #: codec を使う方式の量子化パラメータ（QP）の一覧。小さいほど高画質・送信量大。results.csv の qp 列に出る（bits 列は空欄）。
+    qp: list[int] | None = None
     #: 量子化の範囲 R の決め方 "p99"（|x| の P99。範囲外はクリップ）/ "max"（|x| の最大値。クリップしない）。I/P 共通。
     #: p_step="intra" の P フレームでは使わない（q を I フレームから決めるため）。
     clip: str = "p99"

@@ -149,6 +149,8 @@ Video Streams"（IEEE Access 2026）の方式を、パケットロスのある�
 - **扱わない項目**: 帯域・遅延・deadline。パケットロス実験の結果（一致率・送信量）はこれらに依存しないので、設定にも出てこない。
   RPS の NACK の遅れもフレーム数 `feedback_delay: d` だけで表す
 - 独自の方式として、多系列 DPCM（D+DZ+S2 / S5）、RPS（D+DZ+RPS / RPS3）、FEC（D+DZ+FEC10 / FEC25）を比べる。
+  RPS の比較手法として、よく知られたロス対策の GoP 短縮（D+DZ+G10 / G5）・ARQ（D+DZ+ARQ1 / ARQ。送信量で比べる）・
+  H.264 で中間特徴を送る方式（H264）も比べる（下の「RPS の比較手法」を参照）
   ロス補修 net（D+DZ+R）はメイン実験には入れていない（試すときは方式に足す。下の「ロス補修 net」を参照）
 - P フレームの量子化幅は既定の `p_step: intra`（I フレームの q に固定）。論文（式 (9)、Table 8）は P フレームごとに q を
   決め直す設定（adaptive）で、しかも対称量子化なので、ロスなしの一致率は Table 8 と完全には一致しない
@@ -377,7 +379,7 @@ uv は python 自体をホーム（`~/.local/share/uv/python/`、全ノードで
 - 端末はロスを知らない。そのため DPCM では、ロスによる端末とクラウドの状態のずれが次の I フレームまで残る
 
 出力:
-- `results.csv`: 条件（モデル × 方式 × ビット数 × 損失）ごとに、`agreement`（量子化・ロスなしの元モデルとの
+- `results.csv`: 条件（モデル × 方式 × ビット数（H264 は QP）× 損失）ごとに、`agreement`（量子化・ロスなしの元モデルとの
   top-1 一致率）、`agreement_ci95`、`agreement_drop`（同じ方式のロスなしとの差）、`feature_mse`、
   `loss_rate`（実際のパケット損失率）、`packets_per_frame`、`bytes_per_frame`、`entropy_bpe`、`coding`
   - `bytes_per_frame` は、パケットごとに適応算術符号で符号化したときに実際に送るバイト数（ヘッダ込み）。
@@ -584,8 +586,73 @@ CONFIG=configs/packet_loss_ucf101_fec.yaml sbatch --array=0-1 scripts/slurm/pack
 確認ポイント:
 - `no_loss` で D+DZ と `agreement` / `feature_mse` が一致し、`bytes_per_frame` だけが約 r 以上増えること（ロスがなくても常にかかる代償）
 - `residual_loss_rate` が `loss_rate` よりどれだけ小さいか。損失率がパリティの比率を超えると急に効かなくなる（崖のような振る舞い）
-- 同じ送信量の増え方で、RPS（送信量はほぼ増えない）や多系列 DPCM と比べてどうか（`rate_vs_agreement.png`）
+- 同じ送信量の増え方で、RPS（ロスなしでは増えないが、ロス率が高いと古い参照・強制 I フレームで増える）や多系列 DPCM と比べてどうか（`rate_vs_agreement.png`）
 - frame 損失では D+DZ と同じ agreement になる（効かない）こと
+
+### RPS の比較手法: GoP 短縮・ARQ・H.264（D+DZ+G10 / G5、D+DZ+ARQ1 / ARQ、H264）
+
+提案手法 RPS と比べるための、よく知られたロス対策です。どれも `configs/packet_loss_ucf101.yaml` の `schemes` に入っています。
+
+| 方式 | 何をするか | 設定 | ロスなしの代償 |
+|---|---|---|---|
+| D+DZ+G10 / G5 | GoP を 10 / 5 フレームに短くする（動画で定番）。ロスの伝搬が次の I フレームまでで止まる | `gop: 10` / `gop: 5` | あり（I フレームが増えて送信量が増える） |
+| D+DZ+ARQ1 / ARQ | 落ちたパケットを再送する。ARQ1 は 1 回まで、ARQ は全て届くまで | `arq: 1` / `arq: -1` | なし |
+| H264 | 中間特徴をタイル状に並べた画像を H.264 で送る（分割推論で中間特徴を圧縮する定番のやり方） | `codec: h264`, `qp: [...]` | –（圧縮方式そのものが違う） |
+
+**GoP 短縮**
+- 方式の `gop` は全体の `gop`（30）より優先されます。GoP 内の位置ごとの集計（`gop_curve.csv`）は全体の gop（30 フレーム）で数えるので、
+  G10 の曲線は 10 フレームごとにのこぎり状になります
+- results.csv の `gop` 列には方式の GoP 長が入ります
+
+**ARQ**
+- 1 回の再送ごとに、まだ落ちているデータパケットを全て送り直します。再送も同じ損失モデルで落ちます
+  （損失モデルの状態は送った順に進むので、Gilbert-Elliott では再送もバーストに巻き込まれることがあります）
+- 再送したパケットの長さを `bytes_per_frame` に足します（パケットごとの長さは `PacketLayout.packet_bytes`）
+- **遅延は扱いません**（このパケットロス実験の方針）。そのため ARQ（全て届くまで）の一致率はロスなしと同じになり、
+  比べるのは送信量の増え方です。送信量の増加は期待値で約 1/(1−p) 倍です
+- 結果の列: `arq`（再送の最大回数。0 = なし、-1 = 無制限）、`retx_per_frame`（1 フレームあたりの再送したパケット数）。
+  再送の要求は 1 回ごとに NACK 1 つとして `nacks_per_frame` に数えます。`residual_loss_rate` は再送した後のデータパケットの損失率
+- `packets_per_frame` と `loss_rate` は再送分も含みます（`loss_rate` は再送も含めた、通信路での損失率）
+- 符号化は D+DZ と同じなので、D+DZ の符号化を使い回します。`fec` や `rps` との併用はできません
+  （RPS と併用すると `nacks_per_frame` に再送の要求と RPS の NACK が混ざるため）。`arq: -1` は損失率 1 の条件とは使えません（再送が終わらない）
+
+**H264**（`src/splitcomp/temporal/videocodec.py`。仕組みは [d_dz_rps.md の 9 章](d_dz_rps.md#h264-中間特徴を-h264-で送る) にも図で説明しています）
+- PyAV（`pip install -e ".[video]"`）に同梱の libx264 で符号化し、ffmpeg の h264 復号器で復号します。コーデックは自分では実装していません
+- 自分で書いているのは次の部分だけです
+  1. **タイル化**: 特徴 [C, H, W] のチャネルを ceil(√C) 列のタイルに並べて 1 枚のグレー画像（8 bit）にする。
+     値は GoP 先頭のフレームの 0.5〜99.5 パーセンタイル [lo, hi] を 0〜255 に写す（GoP 内は同じ範囲。lo / hi の 8 バイトを送信量に足す）
+  2. **パケットロス**: B フレームなし・GoP 長は全体の `gop`（方式に `gop` があればそれ）・QP 固定・`slice-max-size`（MTU − RTP ヘッダ 12 バイト）で符号化し、
+     スライスの NAL ユニット 1 つを 1 パケットとして既存の損失モデルで落とす（送信量は開始コードを除いた NAL + RTP ヘッダ）。
+     SPS / PPS は落ちない前提で送信量にだけ足す
+  3. **復号**: 届いたスライスだけを復号器に渡す。欠けた部分は ffmpeg の error concealment が補う。
+     スライスが全て落ちたなどで復号器が何も出さなかったフレームは、直前のフレームで補う
+- `bits` の代わりに方式の `qp` の一覧（既定 22 / 27 / 32 / 37 / 42）でループします。results.csv では `qp` 列に QP が入り、`bits` 列は空欄です。
+  `rate_vs_agreement.png` では QP ごとの点を送信量の順に結んだ曲線になります
+- `entropy_bpe` 列には、スライスのペイロードの 1 要素あたりのビット数が入ります。`clip` / `p_step` / `streams` / `clamp_rate` / `p_bytes_per_frame` は空欄です
+- **グラフで H264 が出るのは `rate_vs_agreement.png` だけです**。損失率ごとの図・ヒートマップ・`summary.md` の表はビット数で分けるので、
+  H264（ビット数が無い）は入りません。QP ごとの値は results.csv の `qp` 列で見てください
+- FEC・ARQ は H264 とも組み合わせられます（`codec: h264` に `fec` / `arq` を足す）。rps / restorer / streams は使えません
+
+```bash
+python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.yaml --scheme D+DZ --scheme D+DZ+RPS \
+    --scheme D+DZ+G10 --scheme D+DZ+ARQ1 --scheme D+DZ+ARQ --scheme H264
+```
+
+動作確認の例（ResNet50 / layer2, Gilbert-Elliott L=4, 2 クリップ・シード 1 つなので値は粗い。D+DZ 系は 4 ビット）:
+
+| 方式 | 送信量 [KB/フレーム] p=0 → 0.05 → 0.2 | 一致率 p=0 / 0.05 / 0.2 |
+|---|---|---|
+| D+DZ | 31.1 → 31.1 → 31.1 | 0.917 / 0.867 / 0.433 |
+| D+DZ+RPS | 31.1 → 40.6 → 90.1 | 0.917 / 0.917 / 0.883 |
+| D+DZ+G10 | 36.2 → 36.2 → 36.2 | 0.933 / 0.900 / 0.750 |
+| D+DZ+ARQ1 | 31.1 → 32.3 → 35.2 | 0.917 / 0.900 / 0.833 |
+| D+DZ+ARQ | 31.1 → 32.4 → 36.3 | 0.917 / 0.917 / 0.917 |
+| H264（QP 32） | 29.9 → 29.9 → 29.9 | 0.883 / 0.900 / 0.750 |
+
+確認ポイント:
+- `no_loss` で ARQ / RPS の送信量が D+DZ と同じ、G10 / G5 は多いこと
+- ARQ（全て届くまで）の `residual_loss_rate` が 0 で、送信量の増加がおよそ 1/(1−p) 倍であること
+- H264 はロスなしでも QP によって一致率が変わる。同じ送信量の D+DZ と比べるには `rate_vs_agreement.png` を見る
 
 ### P フレームのステップ幅 q（既定は q 固定 = `p_step: intra`）
 

@@ -37,7 +37,7 @@ from splitcomp.temporal.paper_values import KEYS, LABEL  # noqa: E402
 
 # 方式の表示順と色・マーカー（すべての図で共通）。結果に無い方式は main で除く
 SCHEMES = ["F+Sym", "D+Sym", "D+DZ", "D+DZ+R", "D+DZ+S2", "D+DZ+S5", "D+DZ+RPS", "D+DZ+RPS3", "D+DZ+FEC10", "D+DZ+FEC25",
-           "D+DZ+Cmax", "D+DZ+QI", "D+DZ+QI0.5", "D+DZ+QI2", "D+DZ+QI+RPS"]
+           "D+DZ+G10", "D+DZ+G5", "D+DZ+ARQ1", "D+DZ+ARQ", "H264", "D+DZ+Cmax", "D+DZ+QI", "D+DZ+QI0.5", "D+DZ+QI2", "D+DZ+QI+RPS"]
 SCHEME_STYLE = {
     "F+Sym": {"color": "#2a78d6", "marker": "o"},
     "D+Sym": {"color": "#1baf7a", "marker": "^"},
@@ -49,6 +49,11 @@ SCHEME_STYLE = {
     "D+DZ+RPS3": {"color": "#5c6bc0", "marker": "*"},  # RPS（NACK が 3 フレーム後に届く）
     "D+DZ+FEC10": {"color": "#e53935", "marker": "h"},  # FEC（パリティ 10%）
     "D+DZ+FEC25": {"color": "#546e7a", "marker": "p"},  # FEC（パリティ 25%）
+    "D+DZ+G10": {"color": "#8d6e63", "marker": "<", "linestyle": ":"},  # GoP 10
+    "D+DZ+G5": {"color": "#a1887f", "marker": ">", "linestyle": ":"},  # GoP 5
+    "D+DZ+ARQ1": {"color": "#f06292", "marker": "1", "linestyle": "-."},  # ARQ（再送 1 回まで）
+    "D+DZ+ARQ": {"color": "#ad1457", "marker": "2", "linestyle": "-."},  # ARQ（全て届くまで再送）
+    "H264": {"color": "#212121", "marker": "s", "linestyle": "--"},  # 中間特徴を H.264 で送る（点は QP）
     "D+DZ+Cmax": {"color": "#008300", "marker": "d"},  # 範囲 R = max|x|（クリップしない）
     "D+DZ+QI": {"color": "#e34948", "marker": "o", "linestyle": "--"},  # P フレームの q を I フレームの q に固定
     "D+DZ+QI0.5": {"color": "#e87ba4", "marker": "v", "linestyle": "--"},  # 同（q × 0.5）
@@ -88,6 +93,8 @@ def load(run_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame | None]:
     df = df.rename(columns={"prs": "rps"}) if "rps" not in df else df
     df["scheme"] = df["scheme"].map(upgrade_legacy_rps_name)
     df["loss_p"] = df["loss_p"].astype(float)
+    # H264 の行は bits が空欄なので、そのままだと float になり「2.0 bit」と表示される。欠損を許す整数にする
+    df["bits"] = df["bits"].astype("Int64")
     df["num_elements"] = df["feature_shape"].map(lambda s: math.prod(int(v) for v in str(s).split("x")))
     # エントロピー符号化した場合の 1 フレームあたりの送信量（参考値）
     df["entropy_kb_per_frame"] = df["entropy_bpe"] * df["num_elements"] / 8 / 1024
@@ -100,6 +107,7 @@ def load(run_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame | None]:
     if gop_path.exists():
         gop = pd.read_csv(gop_path)
         gop["scheme"] = gop["scheme"].map(upgrade_legacy_rps_name)
+        gop["bits"] = gop["bits"].astype("Int64")
         loss_map = df[["loss", "loss_model", "loss_p"]].drop_duplicates("loss")
         gop = gop.merge(loss_map, on="loss", how="left")
     # 同じモデルに分割点が複数ある（論文の 12 条件）ので、以降の図と表は「条件」（モデルと分割点の組）ごとにまとめる。
@@ -155,7 +163,7 @@ def save(fig: plt.Figure, path: Path) -> None:
 
 def plot_agreement_vs_loss(df: pd.DataFrame, out_dir: Path) -> None:
     """損失モデルごとに、行=モデル・列=ビット数のパネルで 損失率 → 一致率 を描く。"""
-    models, bits_list = models_of(df), sorted(df.bits.unique())
+    models, bits_list = models_of(df), sorted(df.bits.dropna().unique())
     for m in LOSS_MODELS:
         sub = by_loss_model(df, m)
         if sub.loss_p.max() == 0:
@@ -189,7 +197,7 @@ def plot_drop_heatmap(df: pd.DataFrame, out_dir: Path) -> None:
     lossy = df[df.loss_p > 0]
     order = (lossy[["loss", "loss_model", "loss_p"]].drop_duplicates()
              .assign(k=lambda x: x.loss_model.map(LOSS_MODELS.index)).sort_values(["k", "loss_p"])["loss"].tolist())
-    bits_list = sorted(df.bits.unique())
+    bits_list = sorted(df.bits.dropna().unique())
     tables = [lossy[lossy.bits == b].pivot_table(index="scheme", columns="loss", values="agreement_drop", observed=True)
               .reindex(index=SCHEMES, columns=order) for b in bits_list]
     vmax = max(np.nanmax(t.values) for t in tables)
@@ -242,7 +250,7 @@ def plot_dpcm_vs_fd(diff: pd.DataFrame, models: list[str], out_dir: Path) -> Non
     """行=損失モデル、列=モデルで、D+DZ − F+Sym を損失率に対して描く（線=ビット数）。"""
     if diff.empty:
         return
-    bits_list = sorted(diff.bits.unique())
+    bits_list = sorted(diff.bits.dropna().unique())
     lms = [m for m in LOSS_MODELS if m in diff.loss_model.unique()]
     fig, axes = plt.subplots(len(lms), len(models), figsize=(2.9 * len(models), 2.3 * len(lms)),
                              sharex=True, sharey=True, squeeze=False)
@@ -304,7 +312,8 @@ def plot_rate_vs_agreement(df: pd.DataFrame, out_dir: Path, lossy: str = "bernou
         for j, model in enumerate(models):
             ax = axes[i, j]
             for s in SCHEMES:
-                g = df[(df.model == model) & (df.loss == cond) & (df.scheme == s)].sort_values("bits")
+                # 点を送信量の順に結ぶ（H264 は bits の代わりに QP なので、bits ではなく送信量で並べる）
+                g = df[(df.model == model) & (df.loss == cond) & (df.scheme == s)].sort_values("rate_kb_per_frame")
                 ax.plot(g.rate_kb_per_frame, g.agreement, **SCHEME_STYLE[s])
             ax.set_xscale("log")
             ax.xaxis.set_major_locator(LogLocator(subs=(1, 2, 5)))
@@ -316,7 +325,7 @@ def plot_rate_vs_agreement(df: pd.DataFrame, out_dir: Path, lossy: str = "bernou
                 ax.set_ylabel(f"{cond}\nagreement")
             if i == len(conds) - 1:
                 ax.set_xlabel("size [KB/frame]")
-    fig.suptitle("Rate vs. agreement (points: 2 / 4 / 8 bit)", y=1.04)
+    fig.suptitle("Rate vs. agreement (points: bits, or QP for H264)", y=1.04)
     scheme_legend(fig)
     fig.tight_layout(rect=(0, 0, 1, 0.95))
     save(fig, out_dir / "rate_vs_agreement.png")
@@ -338,7 +347,7 @@ def plot_clamp_rate(df: pd.DataFrame, out_dir: Path) -> None:
             ax.plot(g.bits, g.clamp_rate * 100, **SCHEME_STYLE[s])
         ax.set_title(model)
         ax.set_xlabel("bits")
-        ax.set_xticks(sorted(clean.bits.unique()))
+        ax.set_xticks(sorted(clean.bits.dropna().unique()))
         if j == 0:
             ax.set_ylabel("saturated P-frame indices [%]")
     fig.suptitle("Saturation of P-frame indices (no loss)", y=1.04)
