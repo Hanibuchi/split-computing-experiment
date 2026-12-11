@@ -44,6 +44,7 @@ from splitcomp.temporal import (
     entropy_layout,
     received_mask,
     save_restorer,
+    shuffle_permutation,
 )
 from splitcomp.utils import resolve_device, set_seed
 
@@ -80,7 +81,8 @@ def simulate(feats: torch.Tensor, cfg: RestorerTrainConfig, bits: int, loss_cfg,
     for f in feats:
         frame = enc.encode(f)
         target = enc.prev_hat.clone()  # ロスがなかったときにクラウドが持つ f̂_t
-        layout = entropy_layout(frame.idx, bits, cfg.mtu, cfg.interleave)
+        perm = shuffle_permutation(frame.idx.numel(), cfg.seed) if cfg.shuffle else None
+        layout = entropy_layout(frame.idx, bits, cfg.mtu, cfg.interleave, perm=perm)
         lost = loss.drop(layout.num_packets)
         record.clear()
         out = dec.decode(frame, received_mask(lost, layout.assign) if lost.any() else None)
@@ -152,6 +154,7 @@ def main() -> None:
         "gop": cfg.gop,
         "mtu": cfg.mtu,
         "interleave": cfg.interleave,
+        "shuffle": cfg.shuffle,
     }
 
     def validate() -> tuple[float, float]:

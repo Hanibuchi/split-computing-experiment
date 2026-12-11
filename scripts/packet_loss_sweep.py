@@ -100,6 +100,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import yaml
 
 from splitcomp.builder import build_split
 from splitcomp.cli import parse_cli
@@ -124,6 +125,7 @@ from splitcomp.temporal import (
     fec_recover,
     load_restorer,
     received_mask,
+    shuffle_permutation,
 )
 from splitcomp.utils import format_table, resolve_device, set_seed
 
@@ -216,6 +218,11 @@ def encoding_key(scheme, bits) -> tuple:
     return (scheme.scheme, scheme.p_quant, scheme.streams, scheme.clip, scheme.p_step, scheme.p_step_scale, scheme.gop, bits)
 
 
+def packing_perm(cfg, num_elements: int) -> torch.Tensor | None:
+    """要素をパケットに詰める順番（cfg.shuffle が false なら None = 先頭から順）。"""
+    return shuffle_permutation(num_elements, cfg.seed) if cfg.shuffle else None
+
+
 def encode_clip(feats, cfg, scheme, bits) -> EncodedClip:
     """1 クリップ（T フレーム）を端末側で符号化する（I/P の判定・差分の計算・量子化・パケット分割）。
 
@@ -223,7 +230,7 @@ def encode_clip(feats, cfg, scheme, bits) -> EncodedClip:
     """
     enc = make_encoder(cfg, scheme, bits)
     frames = [enc.encode(feats[t]) for t in range(feats.shape[0])]
-    layouts = [entropy_layout(f.idx, bits, cfg.mtu, cfg.interleave) for f in frames]
+    layouts = [entropy_layout(f.idx, bits, cfg.mtu, cfg.interleave, perm=packing_perm(cfg, f.idx.numel())) for f in frames]
     return EncodedClip(frames, entropy=[entropy_bits(f.idx) for f in frames], layouts=layouts, bits=bits)
 
 
@@ -412,12 +419,12 @@ def _layout_cached(idx: torch.Tensor, bits: int, cfg, cache: dict | None) -> tup
     キーは idx の内容のハッシュで、当たったときは idx が本当に同じかを確かめてから使う（結果は使い回さない場合と完全に一致する）。
     """
     if cache is None:
-        return entropy_layout(idx, bits, cfg.mtu, cfg.interleave), entropy_bits(idx)
+        return entropy_layout(idx, bits, cfg.mtu, cfg.interleave, perm=packing_perm(cfg, idx.numel())), entropy_bits(idx)
     key = hashlib.blake2b(idx.numpy().tobytes(), digest_size=16).digest()
     hit = cache.get(key)
     if hit is not None and torch.equal(hit[0], idx):
         return hit[1], hit[2]
-    layout, entropy = entropy_layout(idx, bits, cfg.mtu, cfg.interleave), entropy_bits(idx)
+    layout, entropy = entropy_layout(idx, bits, cfg.mtu, cfg.interleave, perm=packing_perm(cfg, idx.numel())), entropy_bits(idx)
     cache[key] = (idx, layout, entropy)
     return layout, entropy
 
@@ -656,6 +663,7 @@ def resume_config(run_dir: Path, overrides: list[str]) -> PacketLossConfig:
     """再開する実行フォルダの config.yaml から設定を読む。
 
     条件が変わると前回分と結果が混ざるので、上書きはデバイス（devices.*）だけ許す。
+    shuffle を入れる前の実行フォルダ（config.yaml に shuffle が無い）は、当時の動作どおり shuffle=false として読む。
     """
     path = run_dir / "config.yaml"
     if not path.exists():
@@ -663,6 +671,10 @@ def resume_config(run_dir: Path, overrides: list[str]) -> PacketLossConfig:
     bad = [o for o in overrides if not o.startswith("devices.")]
     if bad:
         raise SystemExit(f"--resume では devices.* 以外の設定は変更できません: {bad}")
+    saved = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if "shuffle" not in saved:
+        print(f"{path} に shuffle がないので（並べ替えを入れる前の実行）、shuffle=false で再開します")
+        overrides = [*overrides, "shuffle=false"]
     return load_config(PacketLossConfig, path, overrides)
 
 
@@ -873,6 +885,12 @@ def main() -> None:
     restorers = {s.name: load_restorer(s.restorer, tail_dev) for s in cfg.schemes if s.restorer}
     for name, r in restorers.items():
         print(f"{name}: ロス補修 net を使います（学習条件: {r.meta}）")
+        # パケットへの詰め方が違うと、学習時と欠け方（まとまって欠ける / 散らばって欠ける）が変わる。
+        # shuffle を入れる前に学習した net は meta に shuffle が無いので、false（並べ替えなし）とみなす
+        trained = {"mtu": r.meta.get("mtu"), "interleave": r.meta.get("interleave"), "shuffle": r.meta.get("shuffle", False)}
+        diff = {k: (v, getattr(cfg, k)) for k, v in trained.items() if v is not None and v != getattr(cfg, k)}
+        if diff:
+            print(f"警告: {name} の補修 net は評価と違う条件で学習されています（項目: (学習, 評価)）: {diff}")
 
     # 複数の方式で同じになる符号化（方式, P の量子化, 系列数, ビット数）。1 プロセスで動かすときは、クリップごとに 1 回だけ符号化して
     # 使い回す（RPS も、NACK を受けるまではフィードバックなしと同じ符号化なので、その分を使い回す）
@@ -880,7 +898,7 @@ def main() -> None:
     reused_encodings = frozenset(key for key, n in enc_count.items() if n > 1)
 
     dataset = build_dataset(cfg.data)
-    print(f"クリップ {len(dataset)} 本を評価します（GoP={cfg.gop}, MTU={cfg.mtu}, concealment={cfg.concealment}）")
+    print(f"クリップ {len(dataset)} 本を評価します（GoP={cfg.gop}, MTU={cfg.mtu}, shuffle={cfg.shuffle}, concealment={cfg.concealment}）")
 
     # 損失率 0 の条件はシードによらないので 1 回だけ実行する
     conditions = []
@@ -1016,6 +1034,8 @@ def _summarize(cfg: PacketLossConfig, target, shape, accs) -> tuple[list[dict], 
                 "p_step": sc.p_step if sc.scheme != "fd" and not sc.codec else None,
                 "p_step_scale": sc.p_step_scale if sc.p_step == "intra" and sc.scheme != "fd" and not sc.codec else None,  # intra の倍率
                 "coding": "adaptive_ac",  # パケットの符号化（packet_loss_plot.py が古い固定長の結果と見分ける用）
+                # 要素を並べ替えてからパケットに詰めたか（Itahara et al. 2021）。codec の方式は空欄
+                "shuffle": cfg.shuffle if not sc.codec else None,
                 "gop": scheme_gop(cfg, sc),
                 "loss": loss,
                 "loss_model": lc.name,

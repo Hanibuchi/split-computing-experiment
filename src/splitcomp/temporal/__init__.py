@@ -5,7 +5,7 @@ Split Computing on Video Streams," IEEE Access, vol. 14, 2026.
 
 - :mod:`.quantize` : P99 範囲の対称量子化 / dead-zone 量子化、エントロピー
 - :mod:`.coding`   : TemporalEncoder（端末）/ TemporalDecoder（クラウド）: FD / DwD / DPCM（多系列・NACK による参照フレーム選択 RPS）
-- :mod:`.packet`   : パケット分割（固定長 / パケットごとの適応算術符号）、FEC（パケット単位の消失訂正）と損失モデル（Bernoulli / Gilbert-Elliott / フレーム単位）
+- :mod:`.packet`   : パケット分割（固定長 / パケットごとの適応算術符号。要素の並べ替え shuffle も）、FEC（パケット単位の消失訂正）と損失モデル（Bernoulli / Gilbert-Elliott / フレーム単位）
 - :mod:`.restore`  : ロスで欠けた特徴をクラウド側で補う、モデル共通のロス補修 net（D+DZ+R）
 - :mod:`.videocodec` : 比較手法 H264（中間特徴をタイル状に並べて H.264 で送る。PyAV が必要なので、ここでは import しない）
 """
@@ -32,6 +32,7 @@ from .packet import (
     packetize,
     received_mask,
     register_loss_model,
+    shuffle_permutation,
 )
 from .quantize import clip_range, deadzone_quantize, dequantize, entropy_bits, p99_range, quantize, symmetric_quantize
 from .restore import LossRestorer, load_restorer, save_restorer
@@ -60,6 +61,7 @@ __all__ = [
     "packetize",
     "frame_bytes",
     "received_mask",
+    "shuffle_permutation",
     "quantize",
     "symmetric_quantize",
     "deadzone_quantize",

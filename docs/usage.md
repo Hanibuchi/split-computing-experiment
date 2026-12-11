@@ -235,7 +235,7 @@ head / tail は固定で、tail・ラベルは使いません。全てのチャ�
 | `targets` | 学習に使う (モデル, 分割点)。複数書くと混ぜて学習する |
 | `data` | 学習用の動画。ucf101 の `selection: random` に `groups: "8-25"`（評価用の `PAPER_CLIPS` は自動で除く）と `clips_per_class` |
 | `val_clips` | `data` の末尾から検証に回す本数 |
-| `bits`, `gop`, `mtu`, `interleave` | 符号化の条件（評価の設定と合わせる）。bits は系列ごとにランダムに選ぶ |
+| `bits`, `gop`, `mtu`, `interleave`, `shuffle` | 符号化の条件（評価の設定と合わせる）。bits は系列ごとにランダムに選ぶ。`shuffle` は要素を並べ替えてからパケットに詰めるか（既定 true） |
 | `losses` | 学習時に起こす損失（系列ごとにランダムに 1 つ選ぶ） |
 | `hidden`, `dilations` | 補修 net の中間チャネル数と、各層の dilation（層の数） |
 | `epochs`, `sequences_per_clip`, `batch_size`, `lr` | 学習の長さ・1 エポックで 1 クリップから作る系列数・1 回の更新のフレーム数・学習率 |

@@ -97,3 +97,10 @@ def test_legacy_prs_result_rows_are_renamed():
     assert upgrade_legacy_rps_row({"scheme": "D+DZ+PRS"}) == {"scheme": "D+DZ+RPS"}  # gop_curve の行（prs 列なし）
     for name in ("D+DZ", "F+Sym", "D+DZ+FEC10", "D+DZ+RPS"):
         assert upgrade_legacy_rps_name(name) == name
+
+
+def test_shuffle_is_default():
+    """パケットへの詰め方は、既定で要素を並べ替える（Itahara et al. 2021）。"""
+    assert PacketLossConfig().shuffle is True
+    assert load_config(PacketLossConfig, CONFIGS / "packet_loss_ucf101.yaml").shuffle is True
+    assert load_config(PacketLossConfig, CONFIGS / "packet_loss_ucf101.yaml", ["shuffle=false"]).shuffle is False
