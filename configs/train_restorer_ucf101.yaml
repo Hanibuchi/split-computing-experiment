@@ -43,6 +43,7 @@ bits: [2, 4, 8]
 gop: 30
 mtu: 1400
 interleave: false
+shuffle: true             # 要素を並べ替えてからパケットに詰める（評価の設定と合わせる）
 
 # 学習時に起こす損失（系列ごとにランダムに 1 つ選ぶ）
 losses:

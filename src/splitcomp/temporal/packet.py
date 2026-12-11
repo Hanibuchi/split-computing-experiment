@@ -22,6 +22,15 @@
     interleave=False : 要素を先頭から順に詰める（1 パケット ≒ 数チャネル分の連続した領域）
     interleave=True  : 要素 i をパケット i mod P に入れる（ロスが空間的に分散する）
 
+    並べ替え（shuffle。:func:`shuffle_permutation` で作った順列を perm に渡す）:
+        Itahara et al., "Packet-Loss-Tolerant Split Inference for Delay-Sensitive Deep Learning in Lossy
+        Wireless Networks," IEEE GLOBECOM 2021 の式 (5) と同じく、要素の順番をランダムに並べ替えてから
+        パケットに詰める（並べ替えた列に、上の順詰め / interleave を当てはめる）。1 パケットのロスで欠ける要素が
+        テンソル全体に散らばるので、パケットロスが要素ごとの欠損 x ⊙ m(p)（論文の式 (1)）に近づく。
+        順列は送受信で共有する固定のもの（要素数とシードだけで決まる）とする。
+        論文はさらに「欠けた要素を 0 にして 1/(1−p) 倍」するが、これは tail を dropout 付きで再学習するのが前提なので、
+        ここでは扱わない（欠けた要素の補い方は TemporalDecoder の concealment で決める）。
+
 FEC（:func:`fec_parity` / :func:`fec_recover`）:
     パケット単位の MDS 消失訂正符号（Reed-Solomon 相当）。フレームごとに、データ k パケットの後に
     パリティ m = ceil(r·k) パケットを続けて送る。どのパケットが落ちたかは連番で分かるので、k+m 個のうち
@@ -52,6 +61,7 @@ from __future__ import annotations
 import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Callable
 
 import numpy as np
@@ -82,16 +92,45 @@ def num_packets(num_elements: int, bits: int, mtu: int = 1400) -> int:
     return math.ceil(num_elements / elements_per_packet(bits, mtu))
 
 
-def packet_assignment(num_elements: int, bits: int, mtu: int = 1400, interleave: bool = False) -> torch.Tensor:
-    """各要素がどのパケットに入るか（長さ num_elements の int64）。"""
+@lru_cache(maxsize=64)
+def shuffle_permutation(num_elements: int, seed: int = 0) -> torch.Tensor:
+    """要素をパケットに詰める順番（長さ num_elements の int64 の順列）。
+
+    送信側と受信側で共有する固定の順列で、要素数とシードだけで決まる（Itahara et al. 2021 の式 (5)）。
+    perm[j] = j 番目に詰める要素の index。結果は使い回すので、書き換えないこと。
+    """
+    g = torch.Generator().manual_seed(int(seed))
+    return torch.randperm(num_elements, generator=g)
+
+
+def _unpermute(assign_perm: torch.Tensor, perm: torch.Tensor | None) -> torch.Tensor:
+    """並べ替えた列での割り当て assign_perm を、元の要素の順番に戻す（assign[perm[j]] = assign_perm[j]）。"""
+    if perm is None:
+        return assign_perm
+    if perm.numel() != assign_perm.numel():
+        raise ValueError(f"perm の長さ {perm.numel()} が要素数 {assign_perm.numel()} と違います")
+    assign = torch.empty_like(assign_perm)
+    assign[perm] = assign_perm
+    return assign
+
+
+def packet_assignment(
+    num_elements: int, bits: int, mtu: int = 1400, interleave: bool = False, perm: torch.Tensor | None = None
+) -> torch.Tensor:
+    """各要素がどのパケットに入るか（長さ num_elements の int64）。
+
+    perm を渡すと、要素を perm の順に並べ替えてから詰める（:func:`shuffle_permutation`）。
+    """
     P = num_packets(num_elements, bits, mtu)
     i = torch.arange(num_elements)
-    return i % P if interleave else i // elements_per_packet(bits, mtu)
+    return _unpermute(i % P if interleave else i // elements_per_packet(bits, mtu), perm)
 
 
-def packetize(num_elements: int, bits: int, mtu: int = 1400, interleave: bool = False) -> list[torch.Tensor]:
+def packetize(
+    num_elements: int, bits: int, mtu: int = 1400, interleave: bool = False, perm: torch.Tensor | None = None
+) -> list[torch.Tensor]:
     """各パケットに入る要素の index のリスト。"""
-    assign = packet_assignment(num_elements, bits, mtu, interleave)
+    assign = packet_assignment(num_elements, bits, mtu, interleave, perm)
     P = int(assign.max()) + 1 if num_elements else 0
     order = torch.argsort(assign, stable=True)
     counts = torch.bincount(assign, minlength=P).tolist()
@@ -170,15 +209,31 @@ def _ac_packet_bytes(code_bits: torch.Tensor) -> torch.Tensor:
     return AC_HEADER_BYTES + torch.ceil(code_bits / 8).long() + AC_TAIL_BYTES
 
 
-def entropy_layout(idx: torch.Tensor, bits: int, mtu: int = 1400, interleave: bool = False, alpha: float = AC_ALPHA) -> PacketLayout:
+def entropy_layout(
+    idx: torch.Tensor,
+    bits: int,
+    mtu: int = 1400,
+    interleave: bool = False,
+    alpha: float = AC_ALPHA,
+    perm: torch.Tensor | None = None,
+) -> PacketLayout:
     """パケットごとに独立した適応算術符号で符号化したときのパケット分割。
 
     interleave=False: 先頭から順に、ペイロード（MTU − ヘッダ − 終端）に収まるだけ詰める。
     interleave=True : 要素 i をパケット i mod P に入れ、全てのパケットが MTU に収まる最小に近い P を探す。
+    perm を渡すと、要素を perm の順に並べ替えた列に上を当てはめる（Itahara et al. 2021 の並べ替え）。
+    返す assign は元の要素の順番のまま（assign[i] = 要素 i が入るパケット）。
 
     Args:
         idx: 1 フレームの量子化インデックス（平らにした整数, 範囲 [-2^(b-1), 2^(b-1) - 1]）。
+        perm: 要素を詰める順番（:func:`shuffle_permutation`）。None なら並べ替えない。
     """
+    if perm is not None:
+        if perm.numel() != idx.numel():
+            raise ValueError(f"perm の長さ {perm.numel()} が要素数 {idx.numel()} と違います")
+        layout = entropy_layout(idx.flatten()[perm], bits, mtu, interleave, alpha)
+        layout.assign = _unpermute(layout.assign, perm)
+        return layout
     K = 1 << bits
     payload_bits = (mtu - AC_HEADER_BYTES - AC_TAIL_BYTES) * 8
     if payload_bits < bits:

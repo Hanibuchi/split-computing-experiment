@@ -400,6 +400,11 @@ class PacketLossConfig:
     mtu: int = 1400
     #: true で要素をパケットに交互に振り分ける（ロスを空間的に分散させる）。
     interleave: bool = False
+    #: true で要素の順番をランダムに並べ替えてからパケットに詰める（Itahara et al., GLOBECOM 2021 の式 (5)）。
+    #: 1 パケットのロスで欠ける要素がテンソル全体に散らばり、パケットロスが要素ごとの欠損に近づく。
+    #: 順列は送受信で共有する固定のもの（要素数と seed で決まる）。false で先頭から順に詰める（以前の動作）。
+    #: 中間特徴を H.264 で送る方式（codec: h264）には効かない。
+    shuffle: bool = True
     #: 届かなかった要素の補い方。"hold"（直前の値）/ "zero"。
     concealment: str = "hold"
     #: 比較する損失モデルのリスト。
@@ -431,6 +436,8 @@ class RestorerTrainConfig:
     gop: int = 30
     mtu: int = 1400
     interleave: bool = False
+    #: 要素を並べ替えてからパケットに詰めるか（PacketLossConfig.shuffle と同じ。評価と合わせる）。
+    shuffle: bool = True
     #: 学習時に起こす損失。系列ごとにこの中からランダムに選ぶ。
     losses: list[LossConfig] = field(default_factory=lambda: [LossConfig("bernoulli", 0.05)])
     #: 補修 net の構成（splitcomp.temporal.restore.LossRestorer の引数）。

@@ -27,6 +27,7 @@ from splitcomp.temporal import (
     packetize,
     quantize,
     received_mask,
+    shuffle_permutation,
     symmetric_quantize,
 )
 
@@ -481,6 +482,60 @@ def test_entropy_layout_shrinks_sparse_frames(interleave):
     assert ac.bytes < frame_bytes(n, bits) / 5
 
 
+def test_shuffle_permutation_is_deterministic_permutation():
+    perm = shuffle_permutation(10_000, 3)
+    np.testing.assert_array_equal(perm.sort().values.numpy(), np.arange(10_000))
+    assert torch.equal(perm, shuffle_permutation(10_000, 3))  # 送受信で同じ順列になる
+    assert not torch.equal(perm, shuffle_permutation(10_000, 4))
+    assert not torch.equal(perm, torch.arange(10_000))
+
+
+@pytest.mark.parametrize("interleave", [False, True])
+@pytest.mark.parametrize("bits", [2, 4, 8])
+def test_entropy_layout_with_shuffle(bits, interleave):
+    """並べ替えありでも MTU に収まり全要素を覆い、並べ替えた列を詰めた結果を元の順番に戻したものになる。"""
+    mtu, K = 200, 1 << bits
+    g = torch.Generator().manual_seed(bits)
+    idx = deadzone_quantize(torch.randn(20_000, generator=g) * 0.3, bits, 0.5)
+    perm = shuffle_permutation(idx.numel(), 0)
+    layout = entropy_layout(idx, bits, mtu, interleave, perm=perm)
+    plain = entropy_layout(idx[perm], bits, mtu, interleave)
+    assert torch.equal(layout.assign[perm], plain.assign)
+    assert (layout.num_packets, layout.bytes, layout.max_bytes) == (plain.num_packets, plain.bytes, plain.max_bytes)
+    sym = idx.long() + K // 2
+    counts = torch.bincount(layout.assign * K + sym, minlength=layout.num_packets * K).view(-1, K)
+    sizes = AC_HEADER_BYTES + torch.ceil(adaptive_code_bits(counts) / 8).long() + AC_TAIL_BYTES
+    assert int(sizes.max()) <= mtu
+    assert int(sizes.sum()) == layout.bytes
+
+
+def test_shuffle_spreads_packet_loss_over_channels():
+    """順詰めでは 1 パケットのロスが少数のチャネルに集中し、並べ替えると全体に散らばる（Itahara et al. 2021）。"""
+    C, H, W, bits = 64, 28, 28, 4
+    g = torch.Generator().manual_seed(0)
+    idx = deadzone_quantize(torch.randn(C * H * W, generator=g) * 0.3, bits, 0.5)
+    lost_channels = {}
+    for shuffle in (False, True):
+        perm = shuffle_permutation(idx.numel(), 0) if shuffle else None
+        layout = entropy_layout(idx, bits, 1400, perm=perm)
+        assert layout.num_packets > 1
+        lost = np.zeros(layout.num_packets, dtype=bool)
+        lost[0] = True
+        missing = ~received_mask(lost, layout.assign).view(C, H, W)
+        lost_channels[shuffle] = int(missing.any(dim=(1, 2)).sum())
+    assert lost_channels[False] < C // 2
+    assert lost_channels[True] == C
+
+
+def test_packet_assignment_with_shuffle():
+    n, bits = 50_000, 4
+    perm = shuffle_permutation(n, 1)
+    assign = packet_assignment(n, bits, 1400, perm=perm)
+    assert torch.equal(assign[perm], packet_assignment(n, bits, 1400))
+    packets = packetize(n, bits, 1400, perm=perm)
+    np.testing.assert_array_equal(torch.cat(packets).sort().values.numpy(), np.arange(n))
+
+
 def test_fec_parity_count():
     assert fec_parity(20, 0.1) == 2
     assert fec_parity(20, 0.25) == 5
@@ -889,6 +944,27 @@ def test_resume_config(tmp_path):
         sweep.resume_config(tmp_path, ["bits=[4]"])
 
 
+def test_resume_config_old_run_without_shuffle(tmp_path):
+    """shuffle を入れる前の実行フォルダ（config.yaml に shuffle が無い）は、並べ替えなしで再開する（前回分と混ざらない）。"""
+    import yaml
+
+    from splitcomp.config import PacketLossConfig, to_dict
+
+    sweep = _load_script("packet_loss_sweep")
+    old = to_dict(PacketLossConfig())
+    del old["shuffle"]
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(old))
+    assert sweep.resume_config(tmp_path, []).shuffle is False
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(to_dict(PacketLossConfig())))
+    assert sweep.resume_config(tmp_path, []).shuffle is True
+
+
+def test_entropy_layout_rejects_wrong_perm_length():
+    idx = torch.zeros(100, dtype=torch.int32)
+    with pytest.raises(ValueError, match="perm"):
+        entropy_layout(idx, 4, 1400, perm=shuffle_permutation(50, 0))
+
+
 def _run_clip_reference(sweep, feats, ref_pred, tail, cfg, scheme, bits, loss_cfg, seed, clip, acc):
     """高速化する前の run_clip（損失条件ごとに符号化し直す版）。新しい encode_clip / decode_clip との一致確認用。"""
     import numpy as np
@@ -909,7 +985,7 @@ def _run_clip_reference(sweep, feats, ref_pred, tail, cfg, scheme, bits, loss_cf
     recon = torch.empty_like(feats)
     for t in range(T):
         frame = enc.encode(feats[t])
-        layout = entropy_layout(frame.idx, bits, cfg.mtu, cfg.interleave)
+        layout = entropy_layout(frame.idx, bits, cfg.mtu, cfg.interleave, perm=sweep.packing_perm(cfg, frame.idx.numel()))
         lost = loss.drop(layout.num_packets)
         recon[t] = dec.decode(frame, received_mask(lost, layout.assign) if lost.any() else None)
         acc.lost_packets += int(lost.sum())
@@ -1167,7 +1243,7 @@ def test_layout_cache_reuses_identical_indices():
     other[0] = (other[0] + 1) % 8
     layout3, _ = sweep._layout_cached(other, 4, cfg, cache)
     assert layout3 is not layout and len(cache) == 2
-    ref = sweep.entropy_layout(idx, 4, cfg.mtu, cfg.interleave)
+    ref = sweep.entropy_layout(idx, 4, cfg.mtu, cfg.interleave, perm=sweep.packing_perm(cfg, idx.numel()))
     assert torch.equal(layout.assign, ref.assign) and (layout.num_packets, layout.bytes) == (ref.num_packets, ref.bytes)
 
 
