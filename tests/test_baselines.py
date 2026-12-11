@@ -1,4 +1,4 @@
-"""RPS の比較手法（GoP 短縮・ARQ・H.264）のテスト。"""
+"""RDC の比較手法（GoP 短縮・ARQ・H.264）のテスト。"""
 
 import importlib.util
 from pathlib import Path
