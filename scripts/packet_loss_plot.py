@@ -36,12 +36,13 @@ from splitcomp.config import upgrade_legacy_rdc_name  # noqa: E402
 from splitcomp.temporal.paper_values import KEYS, LABEL  # noqa: E402
 
 # 方式の表示順と色・マーカー（すべての図で共通）。結果に無い方式は main で除く
-SCHEMES = ["F+Sym", "D+Sym", "D+DZ", "D+DZ+R", "D+DZ+S2", "D+DZ+S5", "RDC", "RDC3", "D+DZ+FEC10", "D+DZ+FEC25",
+SCHEMES = ["F+Sym", "D+Sym", "D+DZ", "D+DZ+QA", "D+DZ+R", "D+DZ+S2", "D+DZ+S5", "RDC", "RDC3", "D+DZ+FEC10", "D+DZ+FEC25",
            "D+DZ+G10", "D+DZ+G5", "D+DZ+ARQ1", "D+DZ+ARQ", "H264", "D+DZ+Cmax", "D+DZ+QI", "D+DZ+QI0.5", "D+DZ+QI2"]
 SCHEME_STYLE = {
     "F+Sym": {"color": "#2a78d6", "marker": "o"},
     "D+Sym": {"color": "#1baf7a", "marker": "^"},
     "D+DZ": {"color": "#eda100", "marker": "D"},
+    "D+DZ+QA": {"color": "#eda100", "marker": "d", "linestyle": "--"},  # 論文の設定（P フレームごとに q を決め直す）
     "D+DZ+R": {"color": "#c2185b", "marker": "s"},
     "D+DZ+S2": {"color": "#7b4fd6", "marker": "v"},  # 多系列 DPCM（2 系列）
     "D+DZ+S5": {"color": "#6d4c41", "marker": "P"},  # 多系列 DPCM（5 系列）

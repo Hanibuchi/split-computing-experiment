@@ -57,6 +57,8 @@ devices:
 # 比較する方式（論文の F+Sym / D+Sym / D+DZ）
 #   P フレームの q は既定の p_step: intra（I フレームの q に固定。本基盤の既定で、論文の設定ではない）。
 #   論文の設定（式 (9)。P フレームごとに q を決め直す）にしたいときは、方式に p_step: adaptive を足す
+#   D+DZ+QA: 論文どおり P フレームごとに q を決め直す D+DZ（p_step: adaptive）。q を I フレームにそろえる工夫の効果を、
+#           D+DZ（p_step: intra）と比べて確かめる用。他の方式は全て intra なので、RDC と D+DZ の差には q の決め方の違いは混ざらない
 #   D+DZ+S2 / D+DZ+S5: 多系列 DPCM。P フレームが n フレーム前（GoP 内の位置 n 未満は GoP 先頭の I フレーム）を参照し、
 #           フレームが n 本の独立な系列に分かれる。ロスの伝搬がその系列だけに閉じる代わりに、差分が大きくなり量子化誤差が増える
 #   RDC / RDC3: RDC（Re-anchored Delta Coding。動画符号化の RPS: Reference Picture Selection を応用した提案手法）。クラウドはパケットが落ちたフレームの番号だけを NACK で返し、
@@ -76,6 +78,7 @@ schemes:
   - {name: F+Sym, scheme: fd, p_quant: sym}
   - {name: D+Sym, scheme: dpcm, p_quant: sym}
   - {name: D+DZ, scheme: dpcm, p_quant: dz}
+  - {name: D+DZ+QA, scheme: dpcm, p_quant: dz, p_step: adaptive}   # 論文の設定（P フレームごとに q を決め直す）
   - {name: D+DZ+S2, scheme: dpcm, p_quant: dz, streams: 2}   # 2 系列（t は t−2 を参照）
   - {name: D+DZ+S5, scheme: dpcm, p_quant: dz, streams: 5}   # 5 系列（t は t−5 を参照）
   - {name: RDC, scheme: dpcm, p_quant: dz, rdc: true, feedback_delay: 1}    # NACK が次のフレームまでに届く
