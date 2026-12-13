@@ -60,17 +60,19 @@ def test_packet_loss_quick_config():
 
 
 def test_packet_loss_main_config():
-    """メイン実験の設定が方針（論文と同じビット数・Bernoulli と GE だけ・p_step は intra）どおりか。"""
+    """メイン実験の設定が方針（論文と同じビット数・Bernoulli と GE だけ・p_step は D+DZ+QA 以外 intra）どおりか。"""
     cfg = load_config(PacketLossConfig, CONFIGS / "packet_loss_ucf101.yaml")
     assert cfg.bits == [2, 4, 6, 8]  # 論文 Table 8 と同じ
     assert cfg.gop == 30
     assert {l.name for l in cfg.losses} == {"bernoulli", "gilbert_elliott"}
     assert sum(l.p == 0 for l in cfg.losses) == 1  # agreement_drop の基準
     assert [s.name for s in cfg.schemes] == [
-        "F+Sym", "D+Sym", "D+DZ", "D+DZ+S2", "D+DZ+S5", "RDC", "RDC3", "D+DZ+FEC10", "D+DZ+FEC25",
+        "F+Sym", "D+Sym", "D+DZ", "D+DZ+QA", "D+DZ+S2", "D+DZ+S5", "RDC", "RDC3", "D+DZ+FEC10", "D+DZ+FEC25",
         "D+DZ+G10", "D+DZ+G5", "D+DZ+ARQ1", "D+DZ+ARQ", "H264",
     ]
-    assert all(s.p_step == "intra" for s in cfg.schemes)
+    # q を I フレームにそろえる工夫の効果を見る D+DZ+QA だけが論文の設定（adaptive）
+    assert {s.name for s in cfg.schemes if s.p_step != "intra"} == {"D+DZ+QA"}
+    assert next(s for s in cfg.schemes if s.name == "D+DZ+QA").p_step == "adaptive"
     assert all(s.restorer is None for s in cfg.schemes)
 
 
