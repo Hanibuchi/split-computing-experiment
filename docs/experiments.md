@@ -700,6 +700,18 @@ python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_qfixed.y
 python scripts/packet_loss_plot.py runs/packet_loss_ucf101_qfixed_<日時>
 ```
 
+**q の決め方の効果をロスなしで手早く確かめる**（小規模）: `configs/packet_loss_ucf101_pstep.yaml` は、上の qfixed の縮小版で、
+resnet50 / layer2 の 1 条件・8 bit・ロスなしで、D+DZ（`adaptive`）と D+DZ+QI（`intra`）を比べます。
+方式名は論文に合わせ、D+DZ（P フレームごとに q を決め直す）をベース、D+DZ+QI（q を直近の I フレームに合わせる）を提案側としています。
+本番の設定（既定が `intra`）とは名前の対応が逆で、本番の D+DZ = ここの D+DZ+QI、本番の D+DZ+QA = ここの D+DZ です。
+同じビット数では D+DZ+QI の方が送信量が小さいので、一致率と送信量（results.csv の `agreement` / `bytes_per_frame`）を合わせて見てください。
+ロスなしの結果だけのときは、`packet_loss_plot.py` は損失率に対する図（agreement_vs_loss / drop_heatmap / dpcm_vs_fd / loss_rate_check）と summary.md の損失率の節を出しません。
+
+```bash
+python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_pstep.yaml
+python scripts/packet_loss_plot.py runs/packet_loss_ucf101_pstep_<日時> --bits 8   # GoP 曲線は既定で 4 bit を描くので 8 を指定
+```
+
 **量子化範囲を図で確かめる**（解説資料用）: `scripts/qi_histogram.py` は、1 クリップの I フレームの特徴と、次の P フレームで送る差分 δ' の
 ヒストグラムに、D+DZ（R_P = P99(|δ'|)）と QI（q = q_I、範囲は I と同じ ±R_I）の量子化範囲・段の境界・dead zone を重ねて描きます。
 3 枚とも同じ大きさで、P フレームの図の横軸は I フレームの図とそろえてあります。

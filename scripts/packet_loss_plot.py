@@ -413,10 +413,10 @@ def write_summary(df: pd.DataFrame, diff: pd.DataFrame, run_dir: Path, path: Pat
         parts += ["## ロスなしの P フレームの飽和率（インデックスが ±2^(b−1) の端になった要素の割合）", "",
                   md_table(clean.pivot_table(index=["model", "bits"], columns="scheme", values="clamp_rate", observed=True)
                            .reindex(columns=[s for s in SCHEMES if s != "F+Sym"]), digits=4), ""]
-    parts += ["## D+DZ が F+Sym を下回り始める損失率", "",
-              "空欄は、評価した範囲では下回らなかったことを表す。", ""]
-    if not diff.empty:
-        parts += [md_table(crossover_table(diff)), ""]
+    if not diff.empty:  # ロスなしだけの実験・F+Sym が無い実験では出さない
+        parts += ["## D+DZ が F+Sym を下回り始める損失率", "",
+                  "空欄は、評価した範囲では下回らなかったことを表す。", "",
+                  md_table(crossover_table(diff)), ""]
     for m in LOSS_MODELS:
         sub = by_loss_model(df, m)
         if sub.loss_p.max() == 0:
@@ -441,14 +441,22 @@ def main() -> None:
     print(f"{len(df)} 行（モデル: {', '.join(models_of(df))}）を読みました。出力先: {out_dir}")
     SCHEMES[:] = [s for s in SCHEMES if s in set(df.scheme)]  # 結果に無い方式は凡例・表に出さない
 
-    plot_agreement_vs_loss(df, out_dir)
-    plot_drop_heatmap(df, out_dir)
-    diff = dpcm_minus_fd(df)
+    # ロスありの行が無い（ロスなしだけの実験）ときは、損失率を軸にする図を飛ばす
+    has_loss = bool((df.loss_p > 0).any())
+    if has_loss:
+        plot_agreement_vs_loss(df, out_dir)
+        plot_drop_heatmap(df, out_dir)
+    else:
+        print("  ロスありの結果が無いので、損失率に対する図（agreement_vs_loss / drop_heatmap / dpcm_vs_fd / loss_rate_check）"
+              "と summary.md の損失率の節は出しません")
+    # D+DZ − F+Sym の損失率に対する差。ロスなしだけのときは、p=0 の点 1 つだけの意味の無い図・表になるので作らない
+    diff = dpcm_minus_fd(df) if has_loss else pd.DataFrame()
     plot_dpcm_vs_fd(diff, models_of(df), out_dir)
     if gop is not None:
         plot_gop_curves(gop, out_dir, args.bits)
     plot_rate_vs_agreement(df, out_dir)
-    plot_loss_rate_check(df, out_dir)
+    if has_loss:
+        plot_loss_rate_check(df, out_dir)
     plot_clamp_rate(df, out_dir)
     write_summary(df, diff, args.run_dir, out_dir / "summary.md")
 
