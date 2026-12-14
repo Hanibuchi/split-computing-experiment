@@ -701,7 +701,7 @@ python scripts/packet_loss_plot.py runs/packet_loss_ucf101_qfixed_<日時>
 ```
 
 **q の決め方の効果をロスなしで手早く確かめる**（小規模）: `configs/packet_loss_ucf101_pstep.yaml` は、上の qfixed の縮小版で、
-resnet50 / layer2 の 1 条件・8 bit・ロスなしで、D+DZ（`adaptive`）と D+DZ+QI（`intra`）を比べます。
+efficientnet_v2_s / features_4（活性化関数が ReLU でない SiLU のモデル）の 1 条件・8 bit・ロスなしで、D+DZ（`adaptive`）と D+DZ+QI（`intra`）を比べます。
 方式名は論文に合わせ、D+DZ（P フレームごとに q を決め直す）をベース、D+DZ+QI（q を直近の I フレームに合わせる）を提案側としています。
 本番の設定（既定が `intra`）とは名前の対応が逆で、本番の D+DZ = ここの D+DZ+QI、本番の D+DZ+QA = ここの D+DZ です。
 同じビット数では D+DZ+QI の方が送信量が小さいので、一致率と送信量（results.csv の `agreement` / `bytes_per_frame`）を合わせて見てください。
