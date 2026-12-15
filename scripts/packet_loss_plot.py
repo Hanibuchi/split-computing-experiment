@@ -8,7 +8,8 @@
     rate_vs_agreement.png               送信量（パケットごとにエントロピー符号化した実際の送信量）と一致率
     loss_rate_check.png                 指定した損失率と実際のパケット損失率
     clamp_rate.png                      ロスなしで、P フレームのインデックスが範囲の端に飽和した割合（列 clamp_rate がある結果のみ）
-    summary.md                          ロスなしの表、損失モデル別の表、DPCM が FD を下回る損失率
+    bd_vs_D+DZ.csv                      D+DZ を基準にした BD-rate [%] / BD-accuracy [pt]（条件 × 損失条件 × 方式）
+    summary.md                          ロスなしの表、損失モデル別の表、DPCM が FD を下回る損失率、BD-rate / BD-accuracy の表
 
 図と表は「条件」（モデルと分割点の組）ごとに分ける。論文の 12 条件は略称（Eff-S4, RN-L2, VGG-16, MN-S14 など）で表し、
 論文 Table 3 の順に並べる（表の model 列も、この略称になる）。
@@ -380,6 +381,145 @@ def plot_loss_rate_check(df: pd.DataFrame, out_dir: Path) -> None:
     save(fig, out_dir / "loss_rate_check.png")
 
 
+# ---------------------------------------------------------------- BD-rate / BD-accuracy（Bjøntegaard Delta）
+#
+# 方式ごとの rate–accuracy 曲線（点 = ビット数、H264 は QP）の差を 1 つの数値にまとめる。基準は ANCHOR（D+DZ）。
+#   BD-rate [%]     : 同じ一致率を得るのに要る送信量が、基準より平均で何 % 増えるか（負 = 少なくて済む）
+#   BD-accuracy [pt]: 同じ送信量での一致率が、基準より平均で何ポイント高いか（正 = 良い）
+# 補間は区分 3 次エルミート補間（PCHIP。JVET CTC の新しい BD 計算と同じ考え方）。3 次多項式の当てはめ（元の Bjøntegaard）と
+# 違い、点が 2〜3 個でも使え、点の間で波打たない。scipy に依存しないよう numpy で書く。
+
+ANCHOR = "D+DZ"
+_BD_GRID = 1000  # 積分に使う格子の点数
+
+
+def _pchip_slopes(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """PCHIP の各節点での傾き（Fritsch–Carlson。scipy.interpolate.PchipInterpolator と同じ決め方）。x は狭義単調増加。"""
+    h = np.diff(x)
+    delta = np.diff(y) / h
+    n = len(x)
+    if n == 2:
+        return np.array([delta[0], delta[0]])
+    d = np.zeros(n)
+    # 内部の節点: 両側の傾きの符号が同じなら重み付き調和平均、違えば 0（極値をつくらない＝単調性を保つ）
+    w1, w2 = 2 * h[1:] + h[:-1], h[1:] + 2 * h[:-1]
+    same = (delta[:-1] * delta[1:]) > 0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        hm = (w1 + w2) / (w1 / delta[:-1] + w2 / delta[1:])
+    d[1:-1] = np.where(same, hm, 0.0)
+
+    # 端点: 片側 3 点の公式（形を保つように補正する）
+    def edge(h0: float, h1: float, m0: float, m1: float) -> float:
+        e = ((2 * h0 + h1) * m0 - h0 * m1) / (h0 + h1)
+        if np.sign(e) != np.sign(m0):
+            return 0.0
+        if np.sign(m0) != np.sign(m1) and abs(e) > abs(3 * m0):
+            return 3 * m0
+        return e
+
+    d[0] = edge(h[0], h[1], delta[0], delta[1])
+    d[-1] = edge(h[-1], h[-2], delta[-1], delta[-2])
+    return d
+
+
+def _pchip(x: np.ndarray, y: np.ndarray, xq: np.ndarray) -> np.ndarray:
+    """節点 (x, y) を通る PCHIP 補間を xq で評価する。x は狭義単調増加、xq は [x[0], x[-1]] の中。"""
+    x, y, xq = (np.asarray(v, dtype=float) for v in (x, y, xq))
+    d = _pchip_slopes(x, y)
+    i = np.clip(np.searchsorted(x, xq, side="right") - 1, 0, len(x) - 2)
+    h = x[i + 1] - x[i]
+    t = (xq - x[i]) / h
+    # 3 次エルミート基底
+    h00, h10 = 2 * t**3 - 3 * t**2 + 1, t**3 - 2 * t**2 + t
+    h01, h11 = -2 * t**3 + 3 * t**2, t**3 - t**2
+    return h00 * y[i] + h10 * h * d[i] + h01 * y[i + 1] + h11 * h * d[i + 1]
+
+
+def _prepare(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """x の昇順に並べる。点が 2 個未満、または x が狭義単調増加にならない（同じ x の点がある）なら None。"""
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    ok = np.isfinite(x) & np.isfinite(y)
+    x, y = x[ok], y[ok]
+    if len(x) < 2:
+        return None
+    order = np.argsort(x, kind="stable")
+    x, y = x[order], y[order]
+    if np.any(np.diff(x) <= 0):
+        return None
+    return x, y
+
+
+def _mean_diff(x1, y1, x2, y2) -> float:
+    """2 本の曲線 y1(x), y2(x) の、x が重なる区間での平均差 mean(y2 − y1)。計算できなければ NaN。"""
+    c1, c2 = _prepare(x1, y1), _prepare(x2, y2)
+    if c1 is None or c2 is None:
+        return np.nan
+    lo, hi = max(c1[0][0], c2[0][0]), min(c1[0][-1], c2[0][-1])
+    if not hi > lo:
+        return np.nan
+    grid = np.linspace(lo, hi, _BD_GRID)
+    diff = _pchip(*c2, grid) - _pchip(*c1, grid)
+    trapezoid = getattr(np, "trapezoid", None) or np.trapz  # numpy 2.0 で trapz から改名
+    return float(trapezoid(diff, grid) / (hi - lo))
+
+
+def _efficient(rate, acc) -> tuple[np.ndarray, np.ndarray]:
+    """送信量の昇順に並べ、それより少ない送信量の点より一致率が上がらない点（Pareto で劣る点）を除く。
+
+    ビット数を上げても一致率が頭打ち（6 bit と 8 bit で同じ、ノイズでわずかに下がるなど）になると、一致率を横軸にした
+    BD-rate の補間ができない。余分に送っても得のない点は rate–accuracy の比較に効かないので、除いてから補間する。
+    """
+    rate, acc = np.asarray(rate, dtype=float), np.asarray(acc, dtype=float)
+    ok = np.isfinite(rate) & np.isfinite(acc)
+    rate, acc = rate[ok], acc[ok]
+    order = np.lexsort((-acc, rate))  # 送信量の昇順（同じ送信量なら一致率の高い方を先に）
+    rate, acc = rate[order], acc[order]
+    keep = np.r_[True, acc[1:] > np.maximum.accumulate(acc)[:-1]] if len(acc) else np.array([], dtype=bool)
+    return rate[keep], acc[keep]
+
+
+def bd_rate(rate1, acc1, rate2, acc2) -> float:
+    """曲線 2 の曲線 1（基準）に対する BD-rate [%]。一致率が重なる区間で log(送信量) の平均差を取る。
+
+    Pareto で劣る点（_efficient）を除いたうえで、点が 2 個未満・一致率の範囲が重ならないときは NaN。
+    """
+    r1, a1 = _efficient(rate1, acc1)
+    r2, a2 = _efficient(rate2, acc2)
+    d = _mean_diff(a1, np.log(r1), a2, np.log(r2))
+    return float((np.exp(d) - 1) * 100) if np.isfinite(d) else np.nan
+
+
+def bd_accuracy(rate1, acc1, rate2, acc2) -> float:
+    """曲線 2 の曲線 1（基準）に対する BD-accuracy [pt]（一致率 × 100 の差）。送信量（対数）が重なる区間で平均する。"""
+    d = _mean_diff(np.log(np.asarray(rate1, dtype=float)), acc1, np.log(np.asarray(rate2, dtype=float)), acc2)
+    return d * 100 if np.isfinite(d) else np.nan
+
+
+def bd_table(df: pd.DataFrame, anchor: str = ANCHOR) -> pd.DataFrame:
+    """(条件, 損失条件, 方式) ごとに、同じ条件・損失条件の anchor に対する BD-rate / BD-accuracy を求める。
+
+    列: model, loss, loss_model, loss_p, scheme, num_points, bd_rate, bd_accuracy。anchor が結果に無ければ空。
+    """
+    if anchor not in set(df.scheme):
+        return pd.DataFrame()
+    rows = []
+    for (model, loss), g in df.groupby(["model", "loss"], observed=True, sort=False):
+        base = g[g.scheme == anchor]
+        if base.empty:
+            continue
+        for s in [s for s in SCHEMES if s != anchor]:
+            c = g[g.scheme == s]
+            if c.empty:
+                continue
+            args = (base.rate_kb_per_frame, base.agreement, c.rate_kb_per_frame, c.agreement)
+            rows.append({"model": model, "loss": loss, "loss_model": g.loss_model.iloc[0], "loss_p": g.loss_p.iloc[0],
+                         "scheme": s, "num_points": len(c), "bd_rate": bd_rate(*args), "bd_accuracy": bd_accuracy(*args)})
+    t = pd.DataFrame(rows)
+    if not t.empty:
+        t["model"] = pd.Categorical(t["model"], categories=df["model"].cat.categories, ordered=True)
+    return t
+
+
 # ---------------------------------------------------------------- 要約
 
 def md_table(t: pd.DataFrame, digits: int = 3) -> str:
@@ -397,7 +537,46 @@ def md_table(t: pd.DataFrame, digits: int = 3) -> str:
     return "\n".join(lines)
 
 
-def write_summary(df: pd.DataFrame, diff: pd.DataFrame, run_dir: Path, path: Path) -> None:
+def bd_sections(bd: pd.DataFrame) -> list[str]:
+    """summary.md の BD-rate / BD-accuracy の節。損失モデルごとに 1 表（行 = 条件 × 損失率、列 = 方式）、末尾に条件平均。"""
+    if bd.empty:
+        return []
+    cols = [s for s in SCHEMES if s in set(bd.scheme)]
+    parts = []
+    for value, title, unit, note in [
+        ("bd_rate", "BD-rate", "%", "同じ一致率を得るのに要る送信量の、D+DZ に対する平均の増減。負なら D+DZ より少ない送信量で済む。"),
+        ("bd_accuracy", "BD-accuracy", "pt", "同じ送信量での一致率の、D+DZ に対する平均の差（パーセントポイント）。正なら D+DZ より良い。"),
+    ]:
+        parts += [f"## {ANCHOR} を基準にした {title} [{unit}]", "", note,
+                  "補間は PCHIP（区分 3 次エルミート）。2 曲線の範囲が重なる区間だけで平均する。"
+                  + ("BD-rate は一致率を横軸に補間するので、送信量が少ない点より一致率が上がらない点（ビット数を上げても頭打ちの点）は"
+                     "除いて計算する。" if value == "bd_rate" else "")
+                  + "空欄は計算できない組（点が 2 個未満"
+                  + ("（頭打ちの点を除いた後）" if value == "bd_rate" else "・同じ送信量の点がある")
+                  + "・2 曲線の範囲が重ならない）。"
+                  "「平均」の行は計算できた条件だけの単純平均で、列ごとに平均した条件が違う。その数は「件数」の行（計算できた数/条件数）。", ""]
+        # ロスありの損失モデルごとに 1 表（ロスなしの行を基準として先頭に入れる）。ロスなしだけの結果なら 1 表だけ
+        lossy = [m for m in LOSS_MODELS if ((bd.loss_model == m) & (bd.loss_p > 0)).any()]
+        for m in lossy or [None]:
+            sub = bd[(bd.loss_model == m) | (bd.loss_p == 0)] if m else bd[bd.loss_p == 0]
+            label = LOSS_MODEL_LABEL[m] if m else "ロスなし"
+            # pivot_table は全方式が NaN の行を落とす（dropna=False だと存在しない組み合わせまで作る）ので、unstack で
+            #   結果にある (条件, 損失率) の行をすべて残す
+            t = (sub.set_index(["model", "loss_p", "scheme"])[value].unstack("scheme")
+                 .sort_index().reindex(columns=cols))
+            if t.isna().all().all():  # すべて計算できない（ビット数が 1 つだけの実験など）
+                parts += [f"### {label}", "", "計算できる組がありません。", ""]
+                continue
+            g = sub.groupby(["loss_p", "scheme"])[value]
+            mean = g.mean().unstack().reindex(columns=cols)
+            count = (g.count().astype(str) + "/" + g.size().astype(str)).unstack().reindex(columns=cols)
+            mean.index = pd.MultiIndex.from_product([["平均"], mean.index], names=["model", "loss_p"])
+            count.index = pd.MultiIndex.from_product([["件数"], count.index], names=["model", "loss_p"])
+            parts += [f"### {label}", "", md_table(pd.concat([t, mean, count]), digits=2), ""]
+    return parts
+
+
+def write_summary(df: pd.DataFrame, diff: pd.DataFrame, run_dir: Path, path: Path, bd: pd.DataFrame | None = None) -> None:
     clean = df[df.loss_p == 0]
     parts = [f"# packet loss 実験の要約: `{run_dir}`", ""]
     parts += ["## ロスなし（loss_p = 0）の一致率", "", "論文 Table 8 の FD（F+Sym）/ DPCM（D+Sym）と比べる（Table 8 は論文の式 (9) どおり P フレームの q を毎フレーム決め直す設定なので、p_step: intra の結果とは完全には一致しない）。", "",
@@ -424,6 +603,8 @@ def write_summary(df: pd.DataFrame, diff: pd.DataFrame, run_dir: Path, path: Pat
         parts += [f"## 一致率: {LOSS_MODEL_LABEL[m]}", "",
                   md_table(sub.pivot_table(index=["model", "bits", "loss_p"], columns="scheme", values="agreement", observed=True)
                            .reindex(columns=SCHEMES)), ""]
+    if bd is not None:
+        parts += bd_sections(bd)
     path.write_text("\n".join(parts), encoding="utf-8")
     print(f"  {path}")
 
@@ -458,7 +639,13 @@ def main() -> None:
     if has_loss:
         plot_loss_rate_check(df, out_dir)
     plot_clamp_rate(df, out_dir)
-    write_summary(df, diff, args.run_dir, out_dir / "summary.md")
+    bd = bd_table(df)
+    if not bd.empty:
+        bd.to_csv(out_dir / f"bd_vs_{ANCHOR}.csv", index=False)
+        print(f"  {out_dir / f'bd_vs_{ANCHOR}.csv'}")
+    else:
+        print(f"  {ANCHOR} の結果が無いので、BD-rate / BD-accuracy は出しません")
+    write_summary(df, diff, args.run_dir, out_dir / "summary.md", bd)
 
 
 if __name__ == "__main__":
