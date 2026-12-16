@@ -13,6 +13,9 @@ tail に渡す（例: D+DZ+R）。方式に streams: n を指定すると、P �
 方式に rdc: true を指定すると RDC（Re-anchored Delta Coding。動画符号化の RPS: Reference Picture Selection を応用）になる: クラウドはパケットが落ちたフレームの番号だけを
 NACK として返し（feedback_delay フレーム後に端末に届く）、端末はクラウド側で壊れていないフレームを参照して符号化する
 （例: RDC / RDC3）。フィードバックは壊れたフレームの番号だけなので、端末→クラウドの送信量は増えない。
+どのフレームを NACK するかは nack（NACK ポリシー。splitcomp.temporal.nack）で選べる: 既定の any は 1 パケットでも落ちたら NACK し、
+keep_i / count / frame / chain / estimate / excess / damage は少しのロスを許容する（例: RDC+KI / RDC+C5。configs/packet_loss_ucf101_nack.yaml）。
+rdc_fallback: ref にすると、参照できる無事なフレームが無いときに I フレームにせず通常の参照先を参照する（例: RDC+NI）。
 方式に fec: r を指定すると FEC（パケット単位の消失訂正, Reed-Solomon 相当）になる: 各フレームのデータ k パケットに
 パリティ m = ceil(r·k) パケットを付けて送り、落ちた数が m 以下ならクラウドでフレーム全体を復元する（例: D+DZ+FEC10 / D+DZ+FEC25）。
 方式に arq: K を指定すると ARQ（落ちたパケットの再送）になる: 落ちたデータパケットだけを最大 K 回（-1 なら全て届くまで）送り直し、
@@ -113,11 +116,16 @@ from splitcomp.config import (
     upgrade_legacy_rdc_row,
 )
 from splitcomp.data import build_dataset
+from splitcomp.temporal.nack import DEFAULT_THRESHOLDS
 from splitcomp.metrics import ResultWriter, make_run_dir, save_run_info
 from splitcomp.temporal import (
+    NACK_POLICIES,
+    FrameReport,
     TemporalDecoder,
     TemporalEncoder,
     build_loss_model,
+    build_nack_policy,
+    estimate_damage,
     PacketLayout,
     entropy_bits,
     entropy_layout,
@@ -208,6 +216,7 @@ def make_encoder(cfg, scheme, bits, rdc: bool = False) -> TemporalEncoder:
         rdc=rdc,
         p_step=scheme.p_step,
         p_step_scale=scheme.p_step_scale,
+        rdc_fallback=scheme.rdc_fallback if rdc else "intra",
     )
 
 
@@ -438,6 +447,7 @@ def _rdc_recon(
     loss = build_loss_model(loss_cfg, _clip_seed(seed, clip))
     enc = make_encoder(cfg, scheme, bits, rdc=True)
     dec = TemporalDecoder(cfg.concealment, restorer=restorer.restore if restorer is not None else None)
+    policy = build_nack_policy(scheme.nack, scheme.nack_threshold, scheme.nack_window)
     arriving: dict[int, list[int]] = defaultdict(list)  # 端末に届くフレーム番号 → その時に届く NACK（壊れたフレームの番号）
 
     recon = torch.empty_like(feats)
@@ -452,8 +462,16 @@ def _rdc_recon(
         else:
             layout, entropy = _layout_cached(frame.idx, bits, cfg, layout_cache)
         lost = _transmit(layout, loss, scheme.fec, acc, frame, bits, scheme.arq)
-        recon[t] = dec.decode(frame, received_mask(lost, layout.assign) if lost.any() else None)
-        if lost.any():
+        mask = received_mask(lost, layout.assign) if lost.any() else None
+        recon[t] = dec.decode(frame, mask)
+        # クラウドが NACK を返すかどうかは NACK ポリシーで決める（any なら 1 パケットでも落ちたら。元の RDC）
+        report = FrameReport(t, frame.kind, frame.ref, layout.num_packets, int(lost.sum()))
+        if mask is not None:
+            report.lost_frac = 1.0 - mask.float().mean().item()
+            if policy.needs_damage:
+                base = recon[frame.ref] if frame.kind == "P" else (recon[t - 1] if t > 0 else None)
+                report.damage = estimate_damage(frame, mask, base)
+        if policy.should_nack(report):
             arriving[t + scheme.feedback_delay].append(t)
             acc.nacks += 1
         entropies.append(entropy)
@@ -479,7 +497,8 @@ def rdc_clip(
 ) -> None:
     """RDC で 1 クリップを符号化・ロス・復号し、tail を通して acc に加算する（端末とクラウドを 1 フレームずつ交互に動かす閉ループ）。
 
-    フレーム t のパケットが 1 つでも落ちると、クラウドは t の NACK を返し、端末はフレーム t + feedback_delay を符号化する前に受け取る。
+    フレーム t のロスを NACK ポリシー（scheme.nack。:mod:`splitcomp.temporal.nack`）が NACK に値すると判断すると、クラウドは t の NACK を返し、
+    端末はフレーム t + feedback_delay を符号化する前に受け取る（元の RDC = nack: any は、パケットが 1 つでも落ちたら NACK）。
     フィードバック路ではロスは起きないとする。損失の乱数の使い方は :func:`decode_clip` と同じ（クリップとシードで決まり、
     フレームごとに drop を 1 回呼ぶ）なので、パケット数が同じ間は同じロスのパターンになる。
 
@@ -817,6 +836,21 @@ def main() -> None:
     for s in cfg.schemes:
         if s.rdc and (s.scheme == "fd" or s.feedback_delay < 1):
             raise SystemExit(f"方式 {s.name}: rdc は fd 以外で、feedback_delay は 1 以上にしてください")
+        if s.nack not in NACK_POLICIES:
+            raise SystemExit(f"方式 {s.name}: 未知の nack です: {s.nack!r}（使えるもの: {NACK_POLICIES}）")
+        if s.rdc_fallback not in ("intra", "ref"):
+            raise SystemExit(f"方式 {s.name}: rdc_fallback は intra / ref のどちらかにしてください: {s.rdc_fallback!r}")
+        if not s.rdc and (s.nack != "any" or s.nack_threshold is not None or s.rdc_fallback != "intra" or s.nack_window != 3):
+            raise SystemExit(f"方式 {s.name}: nack / nack_threshold / nack_window / rdc_fallback は rdc: true の方式でだけ指定できます")
+        if s.nack_window is not None and (not isinstance(s.nack_window, int) or s.nack_window < 1):
+            raise SystemExit(f"方式 {s.name}: nack_window は 1 以上の整数か null にしてください: {s.nack_window}")
+        if s.nack_threshold is not None:
+            if DEFAULT_THRESHOLDS.get(s.nack) is None:
+                raise SystemExit(f"方式 {s.name}: nack: {s.nack} は nack_threshold を使いません")
+            if not isinstance(s.nack_threshold, (int, float)) or s.nack_threshold < 0:
+                raise SystemExit(f"方式 {s.name}: nack_threshold は 0 以上の数にしてください: {s.nack_threshold!r}")
+        if s.rdc and s.nack == "damage" and (cfg.concealment != "hold" or s.restorer):
+            raise SystemExit(f"方式 {s.name}: nack: damage は concealment: hold で、restorer なしの方式でだけ使えます（誤差の推定の前提）")
         if s.fec < 0:
             raise SystemExit(f"方式 {s.name}: fec（パリティの比率）は 0 以上にしてください: {s.fec}")
         if s.arq < -1:
@@ -1027,6 +1061,11 @@ def _summarize(cfg: PacketLossConfig, target, shape, accs) -> tuple[list[dict], 
                 "streams": sc.streams if not sc.codec else None,  # 多系列 DPCM の系列数（1 = 通常）
                 "rdc": sc.rdc,  # NACK による参照フレーム選択（RDC）
                 "feedback_delay": sc.feedback_delay if sc.rdc else None,  # NACK が届くまでのフレーム数
+                "nack": sc.nack if sc.rdc else None,  # RDC の NACK ポリシー（any = 1 パケットでも落ちたら NACK）
+                # NACK ポリシーのしきい値（設定で省いたときはポリシーの既定値。しきい値を使わないポリシーは空欄）
+                "nack_threshold": (sc.nack_threshold if sc.nack_threshold is not None else DEFAULT_THRESHOLDS.get(sc.nack)) if sc.rdc else None,
+                "nack_window": sc.nack_window if sc.rdc and sc.nack in ("estimate", "excess") else None,  # 損失率を推定するフレーム数
+                "rdc_fallback": sc.rdc_fallback if sc.rdc else None,  # 参照先が無いとき: intra（I にする）/ ref（壊れた参照のまま P）
                 "fec_rate": sc.fec,  # FEC のパリティの比率 r（0 = FEC なし）
                 "arq": sc.arq,  # ARQ の再送の最大回数（0 = なし、-1 = 無制限）
                 "clip": sc.clip if not sc.codec else None,  # 量子化の範囲 R の決め方（p99 / max）。codec の方式は空欄

@@ -1,0 +1,66 @@
+# =====================================================================
+# scripts/packet_loss_sweep.py 用の設定: RDC の NACK を返す条件（NACK ポリシー）の比較
+#   元の RDC は「パケットが 1 つでも落ちたフレーム」を NACK する。1 フレームのパケット数が多い分割点（RN-L1 は P で約 60、
+#   I で約 160 パケット）では損失率が数 % でもほぼ全フレームが NACK され、GoP 先頭の I フレームまで壊れて参照できるフレームが
+#   無くなり、P フレームの代わりに I フレームを送り続ける（送信量が数倍）。少しのロスを許容する条件を比べる。
+#   各ポリシーの定義は src/splitcomp/temporal/nack.py を参照。
+#
+#   本番の configs/packet_loss_ucf101.yaml を base として読み、targets / schemes / losses だけを置き換える
+#   （ビット数 2/4/6/8・GoP 30・MTU・クリップ 30 本・シード 3 つ・p_step: intra などは本番と同じ）。
+#     targets: 1 フレームのパケット数（4 bit の P フレーム）が違う 4 条件
+#              RN-L1（約 60）/ RN-L2（約 28）/ VGG-16（約 13）/ Eff-S4（約 3）
+#     losses : ロスなし、Bernoulli 0.01 / 0.02 / 0.05 / 0.1、Gilbert-Elliott（L=4）0.05 / 0.1（excess はバーストで差が出る）
+#
+#   実行: python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_nack.yaml
+#   動作確認: ... data.kwargs.num_clips=2 'seeds=[0]' --target resnet50/layer1
+#   Slurm クラスタ（target が 4 つなので --array=0-3 を付ける）:
+#     CONFIG=configs/packet_loss_ucf101_nack.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch
+#   比較: python scripts/packet_loss_plot.py runs/<実行フォルダ>
+#     → figures/rdc_policies.md（ポリシーごとの BD-rate / BD-accuracy の総合表、RDC を基準にした表、4 bit の詳細）
+#       figures/rdc_policies.png（D+DZ・RDC・各ポリシーだけの rate–accuracy 図）
+# =====================================================================
+
+base: packet_loss_ucf101.yaml
+experiment_name: packet_loss_ucf101_nack
+
+# 配列ジョブの番号 0: RN-L1, 1: RN-L2, 2: VGG-16, 3: Eff-S4
+targets:
+  - {model: {name: resnet50, pretrained: true, trace_depth: 1}, split_point: layer1}                 # RN-L1: 256x56x56（約 60 パケット）
+  - {model: {name: resnet50, pretrained: true, trace_depth: 1}, split_point: layer2}                 # RN-L2: 512x28x28（約 28）
+  - {model: {name: vgg16, pretrained: true, trace_depth: 2}, split_point: features_16}              # VGG-16: 256x28x28（約 13）
+  - {model: {name: efficientnet_v2_s, pretrained: true, trace_depth: 2}, split_point: features_4}   # Eff-S4: 128x14x14（約 3）
+
+# NACK ポリシー（すべて feedback_delay 1。nack_threshold の意味はポリシーごと）
+#   RDC     : any。1 パケットでも落ちたら NACK（元の RDC）
+#   RDC+KI  : keep_i。I フレームは必ず許容し、P フレームは 1 パケットでも落ちたら NACK（I フレームが常に参照先に残る）
+#   RDC+NI  : NACK は any のまま、参照できる無事なフレームが無いときに I フレームにせず、通常の参照先（直前）を参照する
+#   RDC+N1 / RDC+N3 : count。落ちたパケットが 1 / 3 個を超えたら NACK
+#   RDC+F2 / RDC+F5 : frame。そのフレームで落ちた要素の割合が 2% / 5% を超えたら NACK
+#   RDC+C5 / RDC+C10: chain。参照の連鎖に沿って足した欠損率が 5% / 10% を超えたら NACK（許容したずれの積み重なりを抑える）
+#   RDC+E   : estimate。最初の 3 フレームでパケット損失率 p̂ を推定し、以降は無傷で届く確率 (1−p̂)^k が 0.5 未満なら許容、
+#             0.5 以上なら 1 パケットでも落ちたら NACK
+#   RDC+EB  : excess。同じく p̂ を推定し、落ちたパケット数が k·p̂ + 2·√(k·p̂(1−p̂)) を超えたら NACK（想定より多いロスだけ）
+#   RDC+M1  : damage。届いた値から推定した特徴の相対誤差を参照の連鎖に沿って足し、1% を超えたら NACK
+schemes:
+  - {name: D+DZ, scheme: dpcm, p_quant: dz}                                                  # BD の基準（NACK なし）
+  - {name: RDC, scheme: dpcm, p_quant: dz, rdc: true}
+  - {name: RDC+KI, scheme: dpcm, p_quant: dz, rdc: true, nack: keep_i}
+  - {name: RDC+NI, scheme: dpcm, p_quant: dz, rdc: true, rdc_fallback: ref}
+  - {name: RDC+N1, scheme: dpcm, p_quant: dz, rdc: true, nack: count, nack_threshold: 1}
+  - {name: RDC+N3, scheme: dpcm, p_quant: dz, rdc: true, nack: count, nack_threshold: 3}
+  - {name: RDC+F2, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.02}
+  - {name: RDC+F5, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.05}
+  - {name: RDC+C5, scheme: dpcm, p_quant: dz, rdc: true, nack: chain, nack_threshold: 0.05}
+  - {name: RDC+C10, scheme: dpcm, p_quant: dz, rdc: true, nack: chain, nack_threshold: 0.1}
+  - {name: RDC+E, scheme: dpcm, p_quant: dz, rdc: true, nack: estimate, nack_threshold: 0.5, nack_window: 3}
+  - {name: RDC+EB, scheme: dpcm, p_quant: dz, rdc: true, nack: excess, nack_threshold: 2.0, nack_window: 3}
+  - {name: RDC+M1, scheme: dpcm, p_quant: dz, rdc: true, nack: damage, nack_threshold: 0.01}
+
+losses:
+  - {name: bernoulli, p: 0.0, label: no_loss}
+  - {name: bernoulli, p: 0.01}
+  - {name: bernoulli, p: 0.02}
+  - {name: bernoulli, p: 0.05}
+  - {name: bernoulli, p: 0.1}
+  - {name: gilbert_elliott, p: 0.05, burst_len: 4}
+  - {name: gilbert_elliott, p: 0.1, burst_len: 4}
