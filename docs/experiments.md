@@ -400,6 +400,30 @@ uv は python 自体をホーム（`~/.local/share/uv/python/`、全ノードで
 python scripts/packet_loss_plot.py runs/packet_loss_ucf101_merged
 ```
 
+#### BD-rate / BD-accuracy（D+DZ を基準にした rate–accuracy の比較）
+
+`packet_loss_plot.py` は、方式ごとの rate–accuracy 曲線（横軸 = 送信量 `rate_kb_per_frame`、縦軸 = 一致率。
+点 = ビット数、H264 は QP）の差を、Bjøntegaard Delta で 1 つの数値にまとめる。基準（anchor）は **D+DZ**
+（`packet_loss_plot.py` の `ANCHOR`）で、条件（モデルと分割点）× 損失条件ごとに、同じ損失条件の D+DZ と比べる。
+
+- **BD-rate [%]**: 同じ一致率を得るのに要る送信量の平均の増減。負なら D+DZ より少ない送信量で済む。
+  一致率を横軸、log(送信量) を縦軸に補間して、両曲線の一致率が重なる区間で平均差 Δ を取り、`(exp(Δ) − 1) × 100`
+- **BD-accuracy [pt]**: 同じ送信量での一致率の平均の差（パーセントポイント）。正なら D+DZ より良い。
+  log(送信量) を横軸に補間して、送信量が重なる区間で平均する
+- 補間は PCHIP（区分 3 次エルミート補間。JVET CTC の新しい BD 計算と同じ考え方）。元の Bjøntegaard の 3 次多項式と違い、
+  点が 2〜3 個でも使え、点の間で波打たない。scipy に依存しないよう numpy で実装している
+- BD-rate では、送信量が少ない点より一致率が上がらない点（ビット数を上げても頭打ちの点）を除いてから補間する
+  （一致率を横軸にするには、一致率が送信量に対して増える必要があるため）
+- 計算できない組は空欄（CSV では NaN）: 点が 2 個未満（ビット数が 1 つだけの実験や、BD-rate で頭打ちの点を除いた後）、
+  BD-accuracy で同じ送信量の点がある、または 2 曲線の範囲が重ならない
+  （例: VGG-16 のロスなしでは F+Sym の一致率の最高値が D+DZ の最低値より低いので、BD-rate は出ず BD-accuracy だけ出る）
+- RDC・ARQ はロスなしでは D+DZ と同じ送信になるので、ロスなしの行は 0 になる
+
+結果は `figures/summary.md` の「D+DZ を基準にした BD-rate / BD-accuracy」の節（損失モデルごとの表。末尾に、計算できた条件だけの単純平均の行と、その件数「計算できた数/条件数」の行）と、
+`figures/bd_vs_D+DZ.csv`（列: `model, loss, loss_model, loss_p, scheme, num_points, bd_rate, bd_accuracy`）に出る。
+`num_points` は比べた方式の点の数（BD-rate で頭打ちの点を除く前）。ロスなしの行の `loss_model` は設定どおり（通常 `bernoulli`）。
+損失率の高いところでは平均に使えた条件が少ないことがあるので、「件数」の行も合わせて見ること。
+
 ```python
 import pandas as pd
 df = pd.read_csv("runs/<実行ディレクトリ>/results.csv")
