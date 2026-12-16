@@ -528,6 +528,7 @@ python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.ya
 
 RDC は動画符号化の RPS（Reference Picture Selection, NACK モード）を応用したもの。D+DZ は端末がロスを知らないので、ロスが次の I フレームまで伝搬します。
 RDC では、クラウドが **パケットが 1 つでも落ちたフレームの番号だけ** を NACK として端末に返します（届いたフレームには何も返さない）。
+これは既定の `nack: any` の場合で、少しのロスを許容する条件も選べます（下の「NACK を返す条件」を参照）。
 端末は NACK を受け取ったら、それ以降のフレームを **クラウド側で壊れていないフレーム** を参照して符号化するので、
 伝搬は NACK が届くまでの数フレームで止まります。返すのは壊れたフレームの番号（数バイト）だけなので、端末→クラウドの送信量は増えません。
 
@@ -563,6 +564,55 @@ python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.ya
 - ロス耐性: `agreement_drop` が D+DZ よりどれだけ小さいか、d = 1 と d = 3 の差（フィードバックが遅いほど伝搬が長い）
 - 送信量: 参照が古くなると差分が大きくなるので、ロスありでは `bytes_per_frame` が D+DZ より少し増えうる。強制 I フレームの分も含まれる
 - `gop_curve.csv` で、ロス後の劣化が d フレームで回復しているか
+
+#### NACK を返す条件（NACK ポリシー。RDC+KI / RDC+C5 など）
+
+元の RDC は「パケットが 1 つでも落ちたフレーム」を NACK します。1 フレームのパケット数が多い分割点では、これが裏目に出ます。
+たとえば RN-L1 は P フレームで約 60、I フレームで約 160 パケットあり、p=0.05 ではほぼ全フレームが NACK されます。
+GoP 先頭の I フレームまで壊れて参照できるフレームが無くなり、97% のフレームを I フレームで送り直していました（送信量 2.8 倍）。
+そこで、少しのロスは許容する（NACK しない）条件を方式の `nack` で選べるようにしています（`src/splitcomp/temporal/nack.py`）。
+NACK しなかったロスは concealment（hold）で補ったまま、端末からは無事なフレームとして参照され続けます（小さなずれを許容する）。
+
+| 名前 | 設定 | NACK する条件 |
+|---|---|---|
+| RDC | `nack: any`（既定） | 1 パケットでも落ちたら（元の RDC） |
+| RDC+KI | `nack: keep_i` | I フレームは必ず許容し、P フレームは 1 パケットでも落ちたら。I フレームが常に参照先に残る |
+| RDC+NI | `rdc_fallback: ref` | NACK は any のまま。参照できる無事なフレームが無いとき、I フレームにせず通常の参照先（直前）を参照する（端末側の別解） |
+| RDC+N1 / N3 | `nack: count`, `nack_threshold: 1 / 3` | 落ちたパケット数がしきい値を超えたら |
+| RDC+F2 / F5 | `nack: frame`, `nack_threshold: 0.02 / 0.05` | そのフレームで落ちた要素の割合がしきい値を超えたら（許容するパケット数がパケット数に比例する） |
+| RDC+C5 / C10 | `nack: chain`, `nack_threshold: 0.05 / 0.1` | 参照の連鎖に沿って足した欠損率 D(t) = D(参照先) + 欠損率(t) がしきい値を超えたら。許容したずれの積み重なりを抑える |
+| RDC+E | `nack: estimate`, `nack_threshold: 0.5`, `nack_window: 3` | 最初の 3 フレームでパケット損失率 p̂ を推定（その間は keep_i と同じ）。以降は、無傷で届く確率 (1 − p̂)^k が 0.5 未満なら許容（NACK しても無傷のフレームはほとんど得られない）、0.5 以上なら 1 パケットでも落ちたら |
+| RDC+EB | `nack: excess`, `nack_threshold: 2`, `nack_window: 3` | 同じく p̂ を推定し、落ちたパケット数が k·p̂ + 2·√(k·p̂(1 − p̂)) を超えたら（バーストなど想定より多いロスだけ） |
+| RDC+M1 | `nack: damage`, `nack_threshold: 0.01` | 届いた値から推定した特徴の相対誤差を参照の連鎖に沿って足し、1% を超えたら（欠けた量ではなく影響で判断） |
+
+- k はそのフレームのデータパケット数です。クラウドはシーケンス番号から、落ちたパケットの数と割合を知っている前提です。
+- `nack_window: null` にすると、最初のフレーム以降の全フレームで p̂ を推定し続けます。
+- RDC+E / EB は、推定した p̂ が 0（推定に使ったパケットが 1 つも落ちていない）の間は RDC+KI と同じに動きます。
+  また、許容すると決めたフレームはどれだけ欠けていても許容するので、許容したずれの累積に上限がありません（chain / damage との違い）。
+- RDC+M1 の誤差の推定は、欠けた要素を参照先・直前の f̂ で補う `concealment: hold` が前提です。hold 以外や restorer とは組み合わせられません。
+- any 以外のポリシーは、参照先をたどると NACK 済みのフレームがあるフレームには NACK を送りません。端末が自分で壊れたと推論できるので、重複を省きます。
+  any は元の RDC と結果を一致させるため、落ちたフレームすべてに NACK を送ります。
+- 結果の列: `nack`, `nack_threshold`（実際に使ったしきい値。設定で省いたときはポリシーの既定値）, `nack_window`, `rdc_fallback`。
+  効果は `forced_intra_per_frame`（I フレームで送り直した割合）と `bytes_per_frame` で見ます。
+
+比較用の設定は `configs/packet_loss_ucf101_nack.yaml` です。条件は、パケット数の違う RN-L1 / RN-L2 / VGG-16 / Eff-S4 の 4 つです。
+方式は D+DZ・RDC と上の全手法、ビット数は 2〜8、損失は Bernoulli 0〜0.1 と GE 0.05 / 0.1 です。
+
+```bash
+python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_nack.yaml
+# Slurm（target が 4 つ）
+CONFIG=configs/packet_loss_ucf101_nack.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch
+python scripts/packet_loss_plot.py runs/<実行フォルダ>
+```
+
+`packet_loss_plot.py` は、RDC の方式が 2 つ以上ある結果では次の 2 つも書き出します。
+
+- `figures/rdc_policies.md`: 次の 3 種類の表
+  1. 損失条件 × 方式の総合表。D+DZ を基準にした BD-rate / BD-accuracy の条件平均で、件数付き。各行の最良を太字にし、
+     最後の行は「ロスあり全体」の平均です
+  2. 元の RDC を基準にした同じ表。どのポリシーが RDC を改善したかが分かります
+  3. `--bits` のビット数での詳細。条件 × 損失条件ごとの一致率・送信量・I フレームにした割合・NACK 数
+- `figures/rdc_policies.png`: D+DZ・RDC・各ポリシーだけの rate–accuracy 図
 
 ### FEC: パケット単位の消失訂正（D+DZ+FEC10 / D+DZ+FEC25）
 

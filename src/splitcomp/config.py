@@ -194,6 +194,16 @@ class TemporalSchemeConfig:
     rdc: bool = False
     #: RDC の NACK が端末に届くまでのフレーム数 d（フレーム t の NACK は t + d を符号化する前に届く。1 以上）。
     feedback_delay: int = 1
+    #: RDC でクラウドが NACK を返す条件（splitcomp.temporal.nack）。"any"（1 パケットでも落ちたら。元の RDC）/ "keep_i" /
+    #: "count" / "frame" / "chain" / "estimate" / "excess" / "damage"（例: RDC+KI / RDC+C5）。rdc: true のときだけ使う。
+    nack: str = "any"
+    #: NACK ポリシーのしきい値（意味はポリシーごと。None ならポリシーの既定値）。
+    nack_threshold: float | None = None
+    #: estimate / excess でパケット損失率を推定するフレーム数（クリップの最初の n フレーム）。None なら全フレームで推定し続ける。
+    nack_window: int | None = 3
+    #: RDC で参照できる無事なフレームが無いときの端末の振る舞い。"intra"（I フレームにする。元の RDC）/ "ref"（壊れていても
+    #: 通常の参照先を参照する。例: RDC+NI）。
+    rdc_fallback: str = "intra"
     #: FEC（パケット単位の消失訂正, Reed-Solomon 相当）のパリティの比率 r。各フレームのデータ k パケットに
     #: パリティ m = ceil(r·k) パケットを付け、落ちた数が m 以下ならフレーム全体を復元する（例: D+DZ+FEC10）。0 で FEC なし。
     fec: float = 0.0

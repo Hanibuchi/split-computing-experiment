@@ -10,6 +10,8 @@
     clamp_rate.png                      ロスなしで、P フレームのインデックスが範囲の端に飽和した割合（列 clamp_rate がある結果のみ）
     bd_vs_D+DZ.csv                      D+DZ を基準にした BD-rate [%] / BD-accuracy [pt]（条件 × 損失条件 × 方式）
     summary.md                          ロスなしの表、損失モデル別の表、DPCM が FD を下回る損失率、BD-rate / BD-accuracy の表
+    rdc_policies.md / rdc_policies.png  RDC の方式が 2 つ以上あるとき: NACK ポリシーなどの比較（BD の総合表・RDC 基準の表・
+                                        --bits での詳細）と、D+DZ・RDC 系だけの rate–accuracy 図
 
 図と表は「条件」（モデルと分割点の組）ごとに分ける。論文の 12 条件は略称（Eff-S4, RN-L2, VGG-16, MN-S14 など）で表し、
 論文 Table 3 の順に並べる（表の model 列も、この略称になる）。
@@ -37,7 +39,9 @@ from splitcomp.config import upgrade_legacy_rdc_name  # noqa: E402
 from splitcomp.temporal.paper_values import KEYS, LABEL  # noqa: E402
 
 # 方式の表示順と色・マーカー（すべての図で共通）。結果に無い方式は main で除く
-SCHEMES = ["F+Sym", "D+Sym", "D+DZ", "D+DZ+QA", "D+DZ+R", "D+DZ+S2", "D+DZ+S5", "RDC", "RDC3", "D+DZ+FEC10", "D+DZ+FEC25",
+SCHEMES = ["F+Sym", "D+Sym", "D+DZ", "D+DZ+QA", "D+DZ+R", "D+DZ+S2", "D+DZ+S5", "RDC", "RDC3",
+           "RDC+KI", "RDC+NI", "RDC+N1", "RDC+N3", "RDC+F2", "RDC+F5", "RDC+C5", "RDC+C10", "RDC+E", "RDC+EB", "RDC+M1",
+           "D+DZ+FEC10", "D+DZ+FEC25",
            "D+DZ+G10", "D+DZ+G5", "D+DZ+ARQ1", "D+DZ+ARQ", "H264", "D+DZ+Cmax", "D+DZ+QI", "D+DZ+QI0.5", "D+DZ+QI2"]
 SCHEME_STYLE = {
     "F+Sym": {"color": "#2a78d6", "marker": "o"},
@@ -49,6 +53,18 @@ SCHEME_STYLE = {
     "D+DZ+S5": {"color": "#6d4c41", "marker": "P"},  # 多系列 DPCM（5 系列）
     "RDC": {"color": "#00897b", "marker": "X"},  # RDC（NACK が 1 フレーム後に届く）
     "RDC3": {"color": "#5c6bc0", "marker": "*"},  # RDC（NACK が 3 フレーム後に届く）
+    # RDC の NACK ポリシー（configs/packet_loss_ucf101_nack.yaml）。似た考え方の手法は同じ色で、しきい値の違いは線種で分ける
+    "RDC+KI": {"color": "#d81b60", "marker": "o"},  # I フレームは必ず許容
+    "RDC+NI": {"color": "#8e24aa", "marker": "s"},  # 参照先が無いとき I にしない
+    "RDC+N1": {"color": "#1e88e5", "marker": "v"},  # 落ちたパケット数 > 1
+    "RDC+N3": {"color": "#1e88e5", "marker": "^", "linestyle": "--"},  # 同 > 3
+    "RDC+F2": {"color": "#43a047", "marker": "<"},  # フレームの欠損率 > 2%
+    "RDC+F5": {"color": "#43a047", "marker": ">", "linestyle": "--"},  # 同 > 5%
+    "RDC+C5": {"color": "#fb8c00", "marker": "D"},  # 連鎖の累積欠損率 > 5%
+    "RDC+C10": {"color": "#fb8c00", "marker": "d", "linestyle": "--"},  # 同 > 10%
+    "RDC+E": {"color": "#6d4c41", "marker": "P"},  # 推定した損失率で NACK するか決める
+    "RDC+EB": {"color": "#6d4c41", "marker": "X", "linestyle": "--"},  # 推定より多く落ちたら NACK
+    "RDC+M1": {"color": "#00acc1", "marker": "h"},  # 推定した誤差の累積 > 1%
     "D+DZ+FEC10": {"color": "#e53935", "marker": "h"},  # FEC（パリティ 10%）
     "D+DZ+FEC25": {"color": "#546e7a", "marker": "p"},  # FEC（パリティ 25%）
     "D+DZ+G10": {"color": "#8d6e63", "marker": "<", "linestyle": ":"},  # GoP 10
@@ -154,7 +170,7 @@ def by_loss_model(df: pd.DataFrame, m: str) -> pd.DataFrame:
 
 def scheme_legend(fig: plt.Figure) -> None:
     handles = [plt.Line2D([], [], **SCHEME_STYLE[s], label=s) for s in SCHEMES]
-    fig.legend(handles=handles, loc="upper center", ncol=len(SCHEMES), bbox_to_anchor=(0.5, 1.0))
+    fig.legend(handles=handles, loc="upper center", ncol=min(len(SCHEMES), 11), bbox_to_anchor=(0.5, 1.0))
 
 
 def save(fig: plt.Figure, path: Path) -> None:
@@ -609,11 +625,147 @@ def write_summary(df: pd.DataFrame, diff: pd.DataFrame, run_dir: Path, path: Pat
     print(f"  {path}")
 
 
+# ---------------------------------------------------------------- RDC の NACK ポリシーの比較
+
+#: rdc_policies.png に並べる代表の損失条件（結果にあるものだけ）
+RDC_LOSSES = ["no_loss", "bernoulli(p=0.02)", "bernoulli(p=0.05)", "bernoulli(p=0.1)", "gilbert_elliott(p=0.05,L=4)"]
+
+
+def rdc_schemes(df: pd.DataFrame) -> list[str]:
+    """RDC の方式（rdc 列が真）の名前。SCHEMES の順。"""
+    if "rdc" not in df:
+        return []
+    names = set(df.loc[df["rdc"].astype(str).str.lower() == "true", "scheme"])
+    return [s for s in SCHEMES if s in names]
+
+
+def loss_order(df: pd.DataFrame) -> list[str]:
+    """損失条件の並び（ロスなし → 損失モデルの順 → 損失率の順）。"""
+    t = df[["loss", "loss_model", "loss_p"]].drop_duplicates("loss")
+    t = t.assign(k=[(0, 0) if p == 0 else (1 + LOSS_MODELS.index(m) if m in LOSS_MODELS else 9, p)
+                    for m, p in zip(t.loss_model, t.loss_p)])
+    return t.sort_values("k")["loss"].tolist()
+
+
+def _mean_cell(v: pd.Series, best: bool, digits: int = 1) -> str:
+    """平均と件数（計算できた数/条件数）のセル。best なら太字。"""
+    n, total = int(v.notna().sum()), len(v)
+    if n == 0:
+        return f"– (0/{total})"
+    m = f"{v.mean():+.{digits}f}"
+    return (f"**{m}**" if best else m) + f" ({n}/{total})"
+
+
+def bd_overview(bd: pd.DataFrame, cols: list[str], losses: list[str], value: str) -> str:
+    """行 = 損失条件、列 = 方式で、条件平均の BD 値（件数付き）を並べた Markdown の表。各行で最も良い値を太字にする。
+
+    最後に「ロスあり全体」（ロスありの全ての (条件, 損失条件) の平均）の行を付ける。
+    BD-rate は小さいほど、BD-accuracy は大きいほど良い。
+    """
+    better = min if value == "bd_rate" else max
+    rows = [(loss, bd[bd.loss == loss]) for loss in losses] + [("ロスあり全体", bd[bd.loss_p > 0])]
+    lines = ["| 損失条件 | " + " | ".join(cols) + " |", "|---|" + "---|" * len(cols)]
+    for label, sub in rows:
+        if sub.empty:
+            continue
+        series = {c: sub.loc[sub.scheme == c, value] for c in cols}
+        means = [series[c].mean() for c in cols if series[c].notna().any()]
+        top = better(means) if means else None
+        cells = [_mean_cell(series[c], top is not None and series[c].notna().any() and series[c].mean() == top) for c in cols]
+        lines.append(f"| {label} | " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def detail_table(df: pd.DataFrame, cols: list[str], losses: list[str], value: str, scale: float = 1.0) -> pd.DataFrame:
+    """行 = (条件, 損失条件)、列 = 方式で value を並べる（1 つのビット数の行だけを渡す）。"""
+    t = df[df.scheme.isin(cols)].assign(v=lambda x: x[value] * scale)
+    t = t.set_index(["model", "loss", "scheme"])["v"].unstack("scheme").reindex(columns=cols)
+    order = {l: i for i, l in enumerate(losses)}
+    return t.sort_index(key=lambda idx: idx.map(order) if idx.name == "loss" else idx)
+
+
+def write_rdc_policies(df: pd.DataFrame, path: Path, bits: int) -> bool:
+    """RDC の NACK ポリシーを比べる要約（rdc_policies.md）。RDC の方式が 2 つ以上無ければ何もせず False を返す。"""
+    rdcs = rdc_schemes(df)
+    if len(rdcs) < 2:
+        return False
+    losses = loss_order(df)
+    parts = ["# RDC 系の方式の比較（NACK ポリシーなど）", "",
+             f"方式: {', '.join(rdcs)}（rdc: true の方式すべて。feedback_delay の違う RDC3 なども入る）。"
+             "NACK ポリシーの定義は `src/splitcomp/temporal/nack.py`、"
+             "設定は `configs/packet_loss_ucf101_nack.yaml` を参照。", "",
+             "BD 値は条件（モデルと分割点）ごとに求めて平均したもの。括弧は（計算できた条件の数/条件の数）。"
+             "各行で最も良い値を太字にする（BD-rate は小さいほど、BD-accuracy は大きいほど良い）。"
+             "BD-rate は計算できた条件が少ない行（損失率が高いとき）では偏るので、件数も見ること。", ""]
+    for anchor in ["D+DZ", "RDC"]:
+        if anchor not in set(df.scheme):
+            continue
+        cols = [s for s in ["D+DZ", *rdcs] if s != anchor]
+        bd = bd_table(df, anchor)
+        if bd.empty:
+            continue
+        what = "NACK なしの DPCM" if anchor == "D+DZ" else "元の RDC（1 パケットでも落ちたら NACK）"
+        parts += [f"## {anchor}（{what}）を基準にした BD-rate [%]（負 = 少ない送信量で同じ一致率）", "",
+                  bd_overview(bd, cols, losses, "bd_rate"), "",
+                  f"## {anchor} を基準にした BD-accuracy [pt]（正 = 同じ送信量で一致率が高い）", "",
+                  bd_overview(bd, cols, losses, "bd_accuracy"), ""]
+    sub = df[df.bits == bits]
+    if not sub.empty:
+        cols = [s for s in ["D+DZ", *rdcs] if s in set(sub.scheme)]
+        parts += [f"## {bits} bit での詳細", ""]
+        for title, value, scale, cs, digits in [
+            ("一致率", "agreement", 1.0, cols, 3),
+            ("送信量 [KB/frame]", "rate_kb_per_frame", 1.0, cols, 1),
+            ("P フレームの代わりに I フレームを送った割合（forced_intra_per_frame）", "forced_intra_per_frame", 1.0, rdcs, 3),
+            ("NACK の数 / フレーム", "nacks_per_frame", 1.0, rdcs, 3),
+        ]:
+            if value not in sub:
+                continue
+            parts += [f"### {title}", "", md_table(detail_table(sub, cs, losses, value, scale), digits=digits), ""]
+    path.write_text("\n".join(parts), encoding="utf-8")
+    print(f"  {path}")
+    return True
+
+
+def plot_rdc_policies(df: pd.DataFrame, out_dir: Path) -> None:
+    """D+DZ・RDC・NACK ポリシーだけの rate–accuracy 図（行 = 代表の損失条件、列 = 条件）。"""
+    rdcs = rdc_schemes(df)
+    if len(rdcs) < 2:
+        return
+    shown = [s for s in ["D+DZ", *rdcs] if s in set(df.scheme)]
+    conds = [c for c in RDC_LOSSES if c in set(df.loss)]
+    models = models_of(df)
+    fig, axes = plt.subplots(len(conds), len(models), figsize=(3.0 * len(models), 2.5 * len(conds)),
+                             sharey="row", squeeze=False)
+    for i, cond in enumerate(conds):
+        for j, model in enumerate(models):
+            ax = axes[i, j]
+            for s in shown:
+                g = df[(df.model == model) & (df.loss == cond) & (df.scheme == s)].sort_values("rate_kb_per_frame")
+                ax.plot(g.rate_kb_per_frame, g.agreement, **SCHEME_STYLE.get(s, {}), label=s)
+            ax.set_xscale("log")
+            ax.xaxis.set_major_locator(LogLocator(subs=(1, 2, 5)))
+            ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
+            ax.xaxis.set_minor_formatter(NullFormatter())
+            if i == 0:
+                ax.set_title(model)
+            if j == 0:
+                ax.set_ylabel(f"{cond.replace(',L=4', '')}\nagreement")
+            if i == len(conds) - 1:
+                ax.set_xlabel("size [KB/frame]")
+    handles = [plt.Line2D([], [], **SCHEME_STYLE.get(s, {}), label=s) for s in shown]
+    fig.tight_layout()
+    fig.legend(handles=handles, loc="lower center", ncol=min(len(shown), 7), bbox_to_anchor=(0.5, 1.0))
+    fig.suptitle("RDC NACK policies: rate vs. agreement (points: bits; upper left is better)",
+                 y=1.0 + 0.045 * (1 + (len(shown) - 1) // 7) + 0.02, va="bottom")
+    save(fig, out_dir / "rdc_policies.png")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("run_dir", type=Path, help="results.csv のある実行フォルダ（merge_results.py の出力など）")
     parser.add_argument("-o", "--out", type=Path, help="出力フォルダ（既定: <run_dir>/figures）")
-    parser.add_argument("--bits", type=int, default=4, help="GoP 曲線で使うビット数（既定: 4）")
+    parser.add_argument("--bits", type=int, default=4, help="GoP 曲線と rdc_policies.md の詳細で使うビット数（既定: 4）")
     args = parser.parse_args()
 
     out_dir = args.out or args.run_dir / "figures"
@@ -646,6 +798,9 @@ def main() -> None:
     else:
         print(f"  {ANCHOR} の結果が無いので、BD-rate / BD-accuracy は出しません")
     write_summary(df, diff, args.run_dir, out_dir / "summary.md", bd)
+    # RDC の方式が 2 つ以上ある（NACK ポリシーの比較など）ときは、それらだけを比べる表と図
+    if write_rdc_policies(df, out_dir / "rdc_policies.md", args.bits):
+        plot_rdc_policies(df, out_dir)
 
 
 if __name__ == "__main__":

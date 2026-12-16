@@ -18,16 +18,19 @@ P フレームで送るものは方式によって違う:
     例（n = 2, GoP = 6）:  0(I) ← 1, 0 ← 2 ← 4,  1 ← 3 ← 5
 
 RDC（Re-anchored Delta Coding, rdc=True。動画符号化の RPS: Reference Picture Selection を中間特徴に応用）:
-    クラウドは、パケットが 1 つでも落ちたフレームの番号だけを NACK として端末に返す（届いたフレームについては何も返さないので、
+    クラウドは、壊れたフレームの番号だけを NACK として端末に返す（既定の nack: any ではパケットが 1 つでも落ちたフレーム。
+    どのロスで NACK するかは NACK ポリシー :mod:`.nack` で決める。届いたフレームについては何も返さないので、
     フィードバックはロスが起きたときの数バイトだけで、端末→クラウドの送信量は増えない）。端末は NACK を :meth:`TemporalEncoder.nack` で受け取り、
     「NACK されたフレーム、または参照先が壊れたフレーム」を壊れたとみなす（参照関係は端末が知っているので伝搬は端末で計算できる）。
     NACK がまだ来ていないフレームは無事とみなす。P フレームの参照は
 
         1. 通常の参照 max(t − n, GoP 先頭) 以前で、無事な最新のフレーム
         2. それが無ければ、t より前で無事な最新のフレーム（多系列で、系列の先頭側がすべて壊れたとき）
-        3. それも無ければ（GoP 先頭の I フレームが壊れたとき）、そのフレームを I フレームにする
+        3. それも無ければ（GoP 先頭の I フレームが壊れたとき）、そのフレームを I フレームにする（rdc_fallback="intra"。既定）。
+           rdc_fallback="ref" なら I フレームにせず、壊れていても通常の参照 max(t − n, GoP 先頭) を参照する（例: RDC+NI）
 
-    とする。ロスがなければ rdc=False と全く同じ符号化になる。参照先はパケットヘッダの「種類」u8 の残り 7 ビットに
+    とする。ロスがなければ rdc=False と全く同じ符号化になる。どのフレームを NACK するか（少しのロスを許容するか）は
+    クラウド側の NACK ポリシー（:mod:`.nack`）で決める。参照先はパケットヘッダの「種類」u8 の残り 7 ビットに
     t − ref として入れる（GoP ≤ 128 なら足りる）ので、ヘッダは増えない。
 
 P フレームのステップ幅（p_step。既定は intra）:
@@ -64,6 +67,7 @@ from .quantize import dequantize, quantize
 SCHEMES = ("fd", "dwd", "dpcm")
 CONCEALMENTS = ("hold", "zero")
 P_STEPS = ("adaptive", "intra")
+RDC_FALLBACKS = ("intra", "ref")
 
 
 @dataclass
@@ -99,6 +103,8 @@ class TemporalEncoder:
         rdc: True ならクラウドからの NACK（:meth:`nack`）を受けて、クラウド側で壊れていないフレームを参照する（RDC）。fd では使えない。
         p_step: P フレームのステップ幅の決め方 "intra"（直近の I フレームの q に固定。既定）/ "adaptive"（毎フレーム決め直す）。
         p_step_scale: p_step="intra" のときの倍率（P フレームの q = I フレームの q × p_step_scale）。
+        rdc_fallback: RDC で参照できる無事なフレームが無いときの振る舞い。"intra" ならそのフレームを I フレームにする（既定）、
+            "ref" なら壊れていても通常の参照先を参照する P フレームにする。
     """
 
     def __init__(
@@ -114,6 +120,7 @@ class TemporalEncoder:
         rdc: bool = False,
         p_step: str = "intra",
         p_step_scale: float = 1.0,
+        rdc_fallback: str = "intra",
     ):
         if scheme not in SCHEMES:
             raise KeyError(f"未知の方式です: {scheme!r}（使えるもの: {SCHEMES}）")
@@ -123,6 +130,8 @@ class TemporalEncoder:
             raise ValueError("fd は P フレームが無いので rdc は使えません")
         if p_step not in P_STEPS:
             raise KeyError(f"未知の p_step です: {p_step!r}（使えるもの: {P_STEPS}）")
+        if rdc_fallback not in RDC_FALLBACKS:
+            raise KeyError(f"未知の rdc_fallback です: {rdc_fallback!r}（使えるもの: {RDC_FALLBACKS}）")
         if p_step_scale <= 0:
             raise ValueError(f"p_step_scale は正の値にしてください（{p_step_scale}）")
         self.scheme = scheme
@@ -136,6 +145,7 @@ class TemporalEncoder:
         self.rdc = rdc
         self.p_step = p_step
         self.p_step_scale = p_step_scale
+        self.rdc_fallback = rdc_fallback
         self.reset()
 
     def reset(self) -> None:
@@ -189,7 +199,7 @@ class TemporalEncoder:
             for s in candidates:
                 if s in self.history and not self.is_broken(s):
                     return s
-        return None
+        return ref if self.rdc_fallback == "ref" else None
 
     def encode(self, f: torch.Tensor) -> EncodedFrame:
         t = self.t
