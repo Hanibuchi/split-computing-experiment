@@ -1,0 +1,45 @@
+# =====================================================================
+# scripts/packet_loss_sweep.py 用の設定: NACK ポリシーの絞り込み（frame のしきい値と、NI との組み合わせ）
+#   configs/packet_loss_ucf101_nack.yaml を base として読み、schemes / bits / losses だけを置き換える
+#   （targets・GoP・MTU・クリップ 30 本・シード 3 つなどは nack と同じ）。
+#
+#   前回の nack の結果（runs/packet_loss_ucf101_nack_20898）の要点:
+#     - RDC+F5（そのフレームで欠けた要素が 5% 以下なら許容）が最良。RDC 比で BD-rate −18.5%、BD-accuracy +2.4pt（ロスあり平均）
+#     - 欠けた要素の割合で決める方式（F / C / M）が良く、パケット数・推定・I フレームの許容で決める方式（N / E / EB / KI / NI）は劣る
+#     - ただし RN-L1・p=0.1 では、ほぼ全フレームが 5% 以上欠けるので F5 でも 82% のフレームを I フレームで送っていた
+#   そこで、5% より大きいしきい値（F10 / F20）と、参照先が無いときに I フレームにしない NI との組み合わせを比べる。
+#
+#   実行時間を抑えるため、nack から次を減らしている:
+#     schemes: 基準の D+DZ / RDC と候補 5 つだけ（nack は 17 方式）
+#     bits   : 2 / 4 / 8（BD-rate / BD-accuracy は 3 点でも求まる。nack は 2 / 4 / 6 / 8）
+#     losses : 差が出にくい Bernoulli 0.01 と GE 0.05 を外す（nack は 7 条件）
+#   RDC 系は損失条件ごとに符号化し直すので、時間は「RDC 系の方式数 × ビット数 × 損失条件数」にほぼ比例する。
+#   nack（RDC 系 16 × 4 × 6）の約 2 割（6 × 3 × 4）で済む。
+#
+#   実行: python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_nack_tune.yaml
+#   Slurm クラスタ（target が 4 つなので --array=0-3 を付ける）:
+#     CONFIG=configs/packet_loss_ucf101_nack_tune.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch
+#   図と表（figures/rdc_policies.md / rdc_policies.png など）は、全条件が終わるとまとめ用のジョブが自動で作る。
+# =====================================================================
+
+base: packet_loss_ucf101_nack.yaml
+experiment_name: packet_loss_ucf101_nack_tune
+
+# 方式は packet_loss_ucf101_nack.yaml に登録したものから選ぶ（定義をそろえるため、名前と設定は nack と同じにする）
+schemes:
+  - {name: D+DZ, scheme: dpcm, p_quant: dz}                                                  # BD の基準（NACK なし）
+  - {name: RDC, scheme: dpcm, p_quant: dz, rdc: true}                                        # 元の RDC（1 パケットでも落ちたら NACK）
+  - {name: RDC+F5, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.05}  # 前回の最良
+  - {name: RDC+F10, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.1}
+  - {name: RDC+F20, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.2}
+  - {name: RDC+F5+NI, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.05, rdc_fallback: ref}
+  - {name: RDC+F10+NI, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.1, rdc_fallback: ref}
+
+bits: [2, 4, 8]
+
+losses:
+  - {name: bernoulli, p: 0.0, label: no_loss}
+  - {name: bernoulli, p: 0.02}
+  - {name: bernoulli, p: 0.05}
+  - {name: bernoulli, p: 0.1}
+  - {name: gilbert_elliott, p: 0.1, burst_len: 4}

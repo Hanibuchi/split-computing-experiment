@@ -40,7 +40,8 @@ from splitcomp.temporal.paper_values import KEYS, LABEL  # noqa: E402
 
 # 方式の表示順と色・マーカー（すべての図で共通）。結果に無い方式は main で除く
 SCHEMES = ["F+Sym", "D+Sym", "D+DZ", "D+DZ+QA", "D+DZ+R", "D+DZ+S2", "D+DZ+S5", "RDC", "RDC3",
-           "RDC+KI", "RDC+NI", "RDC+N1", "RDC+N3", "RDC+F2", "RDC+F5", "RDC+C5", "RDC+C10", "RDC+E", "RDC+EB", "RDC+M1",
+           "RDC+KI", "RDC+NI", "RDC+N1", "RDC+N3", "RDC+F2", "RDC+F5", "RDC+F10", "RDC+F20",
+           "RDC+F5+NI", "RDC+F10+NI", "RDC+C5", "RDC+C10", "RDC+E", "RDC+EB", "RDC+M1",
            "D+DZ+FEC10", "D+DZ+FEC25",
            "D+DZ+G10", "D+DZ+G5", "D+DZ+ARQ1", "D+DZ+ARQ", "H264", "D+DZ+Cmax", "D+DZ+QI", "D+DZ+QI0.5", "D+DZ+QI2"]
 SCHEME_STYLE = {
@@ -60,6 +61,10 @@ SCHEME_STYLE = {
     "RDC+N3": {"color": "#1e88e5", "marker": "^", "linestyle": "--"},  # 同 > 3
     "RDC+F2": {"color": "#43a047", "marker": "<"},  # フレームの欠損率 > 2%
     "RDC+F5": {"color": "#43a047", "marker": ">", "linestyle": "--"},  # 同 > 5%
+    "RDC+F10": {"color": "#43a047", "marker": "s", "linestyle": "-."},  # 同 > 10%
+    "RDC+F20": {"color": "#43a047", "marker": "o", "linestyle": ":"},  # 同 > 20%
+    "RDC+F5+NI": {"color": "#e53935", "marker": ">", "linestyle": "--"},  # F5 に NI（参照先が無いとき I にしない）を組み合わせる
+    "RDC+F10+NI": {"color": "#e53935", "marker": "s", "linestyle": "-."},  # F10 に NI を組み合わせる
     "RDC+C5": {"color": "#fb8c00", "marker": "D"},  # 連鎖の累積欠損率 > 5%
     "RDC+C10": {"color": "#fb8c00", "marker": "d", "linestyle": "--"},  # 同 > 10%
     "RDC+E": {"color": "#6d4c41", "marker": "P"},  # 推定した損失率で NACK するか決める
