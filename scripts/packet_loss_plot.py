@@ -63,8 +63,8 @@ SCHEME_STYLE = {
     "RDC+F5": {"color": "#43a047", "marker": ">", "linestyle": "--"},  # 同 > 5%
     "RDC+F10": {"color": "#43a047", "marker": "s", "linestyle": "-."},  # 同 > 10%
     "RDC+F20": {"color": "#43a047", "marker": "o", "linestyle": ":"},  # 同 > 20%
-    "RDC+F5+NI": {"color": "#e53935", "marker": ">", "linestyle": "--"},  # F5 に NI（参照先が無いとき I にしない）を組み合わせる
-    "RDC+F10+NI": {"color": "#e53935", "marker": "s", "linestyle": "-."},  # F10 に NI を組み合わせる
+    "RDC+F5+NI": {"color": "#9e9d24", "marker": ">", "linestyle": "--"},  # F5 に NI（参照先が無いとき I にしない）を組み合わせる
+    "RDC+F10+NI": {"color": "#9e9d24", "marker": "s", "linestyle": "-."},  # F10 に NI を組み合わせる
     "RDC+C5": {"color": "#fb8c00", "marker": "D"},  # 連鎖の累積欠損率 > 5%
     "RDC+C10": {"color": "#fb8c00", "marker": "d", "linestyle": "--"},  # 同 > 10%
     "RDC+E": {"color": "#6d4c41", "marker": "P"},  # 推定した損失率で NACK するか決める
@@ -633,7 +633,8 @@ def write_summary(df: pd.DataFrame, diff: pd.DataFrame, run_dir: Path, path: Pat
 # ---------------------------------------------------------------- RDC の NACK ポリシーの比較
 
 #: rdc_policies.png に並べる代表の損失条件（結果にあるものだけ）
-RDC_LOSSES = ["no_loss", "bernoulli(p=0.02)", "bernoulli(p=0.05)", "bernoulli(p=0.1)", "gilbert_elliott(p=0.05,L=4)"]
+RDC_LOSSES = ["no_loss", "bernoulli(p=0.02)", "bernoulli(p=0.05)", "bernoulli(p=0.1)",
+              "gilbert_elliott(p=0.05,L=4)", "gilbert_elliott(p=0.1,L=4)"]
 
 
 def rdc_schemes(df: pd.DataFrame) -> list[str]:
