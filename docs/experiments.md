@@ -579,7 +579,8 @@ NACK しなかったロスは concealment（hold）で補ったまま、端末�
 | RDC+KI | `nack: keep_i` | I フレームは必ず許容し、P フレームは 1 パケットでも落ちたら。I フレームが常に参照先に残る |
 | RDC+NI | `rdc_fallback: ref` | NACK は any のまま。参照できる無事なフレームが無いとき、I フレームにせず通常の参照先（直前）を参照する（端末側の別解） |
 | RDC+N1 / N3 | `nack: count`, `nack_threshold: 1 / 3` | 落ちたパケット数がしきい値を超えたら |
-| RDC+F2 / F5 | `nack: frame`, `nack_threshold: 0.02 / 0.05` | そのフレームで落ちた要素の割合がしきい値を超えたら（許容するパケット数がパケット数に比例する） |
+| RDC+F2 / F5 / F10 / F20 | `nack: frame`, `nack_threshold: 0.02 / 0.05 / 0.1 / 0.2` | そのフレームで落ちた要素の割合がしきい値を超えたら（許容するパケット数がパケット数に比例する） |
+| RDC+F5+NI / F10+NI | `nack: frame`（0.05 / 0.1）＋ `rdc_fallback: ref` | F5 / F10 に、参照できる無事なフレームが無いとき I フレームにしない NI を組み合わせる |
 | RDC+C5 / C10 | `nack: chain`, `nack_threshold: 0.05 / 0.1` | 参照の連鎖に沿って足した欠損率 D(t) = D(参照先) + 欠損率(t) がしきい値を超えたら。許容したずれの積み重なりを抑える |
 | RDC+E | `nack: estimate`, `nack_threshold: 0.5`, `nack_window: 3` | 最初の 3 フレームでパケット損失率 p̂ を推定（その間は keep_i と同じ）。以降は、無傷で届く確率 (1 − p̂)^k が 0.5 未満なら許容（NACK しても無傷のフレームはほとんど得られない）、0.5 以上なら 1 パケットでも落ちたら |
 | RDC+EB | `nack: excess`, `nack_threshold: 2`, `nack_window: 3` | 同じく p̂ を推定し、落ちたパケット数が k·p̂ + 2·√(k·p̂(1 − p̂)) を超えたら（バーストなど想定より多いロスだけ） |
@@ -598,13 +599,23 @@ NACK しなかったロスは concealment（hold）で補ったまま、端末�
 比較用の設定は `configs/packet_loss_ucf101_nack.yaml` です。条件は、パケット数の違う RN-L1 / RN-L2 / VGG-16 / Eff-S4 の 4 つです。
 方式は D+DZ・RDC と上の全手法、ビット数は 2〜8、損失は Bernoulli 0〜0.1 と GE 0.05 / 0.1 です。
 
+設定ファイルの決まり:
+- `packet_loss_ucf101_nack.yaml` には NACK ポリシーの**全方式**を登録します。新しい方式を作ったら、まずここに足します。
+- 方式や条件を絞った小さな実験は `packet_loss_ucf101_nack_<目的>.yaml` として作り、`base: packet_loss_ucf101_nack.yaml` で
+  schemes などだけを置き換えます。方式の名前と設定は nack と同じにします（`tests/test_nack.py` で確かめています）。
+- `packet_loss_ucf101_nack_tune.yaml`: frame のしきい値（F5 / F10 / F20）と NI との組み合わせ（F5+NI / F10+NI）を、
+  RDC・D+DZ と比べる絞り込みです。実行時間を抑えるため、ビット数は 2 / 4 / 8、損失は 5 条件にしています。
+  `runs/packet_loss_ucf101_nack_20898` の結果で RDC+F5 が最良で、RN-L1・p=0.1 では F5 でも 82% のフレームを
+  I フレームで送っていたことから作りました。
+
 ```bash
 python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_nack.yaml
-# Slurm（target が 4 つ）
+# Slurm（target が 4 つ）。図と表は、全条件が終わるとまとめ用のジョブが自動で作る
 CONFIG=configs/packet_loss_ucf101_nack.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch
-python scripts/packet_loss_plot.py runs/<実行フォルダ>
+CONFIG=configs/packet_loss_ucf101_nack_tune.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch   # 絞り込み
 ```
 
+Slurm を使わずに直接実行したときだけ、`python scripts/packet_loss_plot.py runs/<実行フォルダ>` を手で実行します。
 `packet_loss_plot.py` は、RDC の方式が 2 つ以上ある結果では次の 2 つも書き出します。
 
 - `figures/rdc_policies.md`: 次の 3 種類の表

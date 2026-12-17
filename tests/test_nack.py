@@ -181,7 +181,7 @@ def test_nack_config():
     rdcs = [s for s in cfg.schemes if s.rdc]
     assert {s.nack for s in rdcs} == set(NACK_POLICIES)  # 全ポリシーを含む
     assert all(s.feedback_delay == 1 for s in rdcs)
-    assert [s.name for s in rdcs if s.rdc_fallback == "ref"] == ["RDC+NI"]
+    assert [s.name for s in rdcs if s.rdc_fallback == "ref"] == ["RDC+NI", "RDC+F5+NI", "RDC+F10+NI"]
     for s in rdcs:  # 設定の値で実際に作れる
         build_nack_policy(s.nack, s.nack_threshold, s.nack_window)
 
@@ -229,3 +229,35 @@ def test_plot_rdc_policies(tmp_path):
     assert "**+20.0** (1/1)" in text  # RDC+KI の BD-rate（1.2 倍）が最良
     assert "ロスあり全体" in text and "## 4 bit での詳細" in text
     assert not plot.write_rdc_policies(df[df.scheme != "RDC+KI"], tmp_path / "none.md", bits=4)
+
+
+def test_nack_sub_configs_use_registered_schemes():
+    """絞り込み用の設定（configs/packet_loss_ucf101_nack_*.yaml）は、nack に登録した方式だけを同じ設定で使う。
+
+    方式の定義を nack に集めておき、名前が同じなら中身も同じになるようにする（結果を実行をまたいで比べられるように）。
+    """
+    import dataclasses
+
+    from splitcomp.config import load_config
+
+    configs = Path(__file__).resolve().parents[1] / "configs"
+    registered = {s.name: s for s in load_config(PacketLossConfig, configs / "packet_loss_ucf101_nack.yaml").schemes}
+    subs = sorted(configs.glob("packet_loss_ucf101_nack_*.yaml"))
+    assert subs  # 少なくとも 1 つ（packet_loss_ucf101_nack_tune.yaml）
+    for path in subs:
+        cfg = load_config(PacketLossConfig, path)
+        for s in cfg.schemes:
+            assert s.name in registered, f"{path.name}: {s.name} が packet_loss_ucf101_nack.yaml に登録されていない"
+            assert dataclasses.asdict(s) == dataclasses.asdict(registered[s.name]), f"{path.name}: {s.name} の設定が nack と違う"
+
+
+def test_nack_tune_config():
+    """packet_loss_ucf101_nack_tune.yaml: 実行時間を抑えた絞り込み（方式 7・ビット数 3・損失 5）。targets は nack と同じ。"""
+    from splitcomp.config import load_config
+
+    configs = Path(__file__).resolve().parents[1] / "configs"
+    cfg = load_config(PacketLossConfig, configs / "packet_loss_ucf101_nack_tune.yaml")
+    base = load_config(PacketLossConfig, configs / "packet_loss_ucf101_nack.yaml")
+    assert [s.name for s in cfg.schemes] == ["D+DZ", "RDC", "RDC+F5", "RDC+F10", "RDC+F20", "RDC+F5+NI", "RDC+F10+NI"]
+    assert cfg.bits == [2, 4, 8] and len(cfg.losses) == 5 and sum(l.p == 0 for l in cfg.losses) == 1
+    assert cfg.targets == base.targets and cfg.seeds == base.seeds
