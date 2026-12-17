@@ -1,7 +1,8 @@
 """packet_loss_sweep の結果（results.csv / gop_curve.csv）を可視化し、要約表を書き出す。
 
 出力（既定は <run_dir>/figures/）:
-    agreement_vs_loss_<損失モデル>.png  損失率ごとの一致率（行=条件、列=ビット数、線=方式）
+    agreement_vs_loss_<損失の系列>.png  損失率ごとの一致率（行=条件、列=ビット数、線=方式）。系列は bernoulli /
+                                        gilbert_elliott_L4（GE はバースト長ごと）/ frame
     agreement_drop_heatmap.png          ロスなしからの一致率の低下（モデル平均）
     dpcm_vs_fd.png                      D+DZ と F+Sym の一致率の差（0 を下回ると DPCM が負ける）
     gop_curve_<条件>.png                GoP 内の位置ごとの一致率と特徴 MSE（ロスの伝搬）
@@ -9,7 +10,9 @@
     loss_rate_check.png                 指定した損失率と実際のパケット損失率
     clamp_rate.png                      ロスなしで、P フレームのインデックスが範囲の端に飽和した割合（列 clamp_rate がある結果のみ）
     bd_vs_D+DZ.csv                      D+DZ を基準にした BD-rate [%] / BD-accuracy [pt]（条件 × 損失条件 × 方式）
-    summary.md                          ロスなしの表、損失モデル別の表、DPCM が FD を下回る損失率、BD-rate / BD-accuracy の表
+    burst_length.png                    GE のバースト長が 2 つ以上あるとき: 横軸 = バースト長（左端は Bernoulli）の BD 値
+    summary.md                          ロスなしの表、損失の系列ごとの表、DPCM が FD を下回る損失率、BD-rate / BD-accuracy の表、
+                                        バースト長ごとの BD-rate / BD-accuracy の表
     rdc_policies.md / rdc_policies.png  RDC の方式が 2 つ以上あるとき: NACK ポリシーなどの比較（BD の総合表・RDC 基準の表・
                                         --bits での詳細）と、D+DZ・RDC 系だけの rate–accuracy 図
 
@@ -25,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import re
 from pathlib import Path
 
 import matplotlib
@@ -42,6 +46,7 @@ from splitcomp.temporal.paper_values import KEYS, LABEL  # noqa: E402
 SCHEMES = ["F+Sym", "D+Sym", "D+DZ", "D+DZ+QA", "D+DZ+R", "D+DZ+S2", "D+DZ+S5", "RDC", "RDC3",
            "RDC+KI", "RDC+NI", "RDC+N1", "RDC+N3", "RDC+F2", "RDC+F5", "RDC+F10", "RDC+F20",
            "RDC+F5+NI", "RDC+F10+NI", "RDC+C5", "RDC+C10", "RDC+E", "RDC+EB", "RDC+M1",
+           "RDC+Q30", "RDC+Q50", "RDC+Q70",
            "D+DZ+FEC10", "D+DZ+FEC25",
            "D+DZ+G10", "D+DZ+G5", "D+DZ+ARQ1", "D+DZ+ARQ", "H264", "D+DZ+Cmax", "D+DZ+QI", "D+DZ+QI0.5", "D+DZ+QI2"]
 SCHEME_STYLE = {
@@ -70,6 +75,10 @@ SCHEME_STYLE = {
     "RDC+E": {"color": "#6d4c41", "marker": "P"},  # 推定した損失率で NACK するか決める
     "RDC+EB": {"color": "#6d4c41", "marker": "X", "linestyle": "--"},  # 推定より多く落ちたら NACK
     "RDC+M1": {"color": "#00acc1", "marker": "h"},  # 推定した誤差の累積 > 1%
+    # quantile（ロス率に追従するしきい値。落ちた数 > Bin(k, p̂) の q 分位点）
+    "RDC+Q30": {"color": "#3949ab", "marker": "<", "linestyle": ":"},
+    "RDC+Q50": {"color": "#3949ab", "marker": "o"},
+    "RDC+Q70": {"color": "#3949ab", "marker": ">", "linestyle": "--"},
     "D+DZ+FEC10": {"color": "#e53935", "marker": "h"},  # FEC（パリティ 10%）
     "D+DZ+FEC25": {"color": "#546e7a", "marker": "p"},  # FEC（パリティ 25%）
     "D+DZ+G10": {"color": "#8d6e63", "marker": "<", "linestyle": ":"},  # GoP 10
@@ -85,9 +94,11 @@ SCHEME_STYLE = {
 # ビット数・損失モデル用の色（固定の順に使う）
 SERIES_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#6250d6"]
 LOSS_MODELS = ["bernoulli", "gilbert_elliott", "frame"]
-LOSS_MODEL_LABEL = {"bernoulli": "Bernoulli", "gilbert_elliott": "Gilbert-Elliott (L=4)", "frame": "Frame loss"}
+LOSS_MODEL_LABEL = {"bernoulli": "Bernoulli", "gilbert_elliott": "Gilbert-Elliott", "frame": "Frame loss"}
 # GoP 曲線で並べる代表的な損失条件
-GOP_LOSSES = ["no_loss", "bernoulli(p=0.05)", "bernoulli(p=0.2)", "gilbert_elliott(p=0.2,L=4)"]
+#   結果にある最初の 4 つまで使う（本番は p=0.2、卒論の thesis は p=0.1 とバースト長 L=4 / 16 が入る）
+GOP_LOSSES = ["no_loss", "bernoulli(p=0.05)", "bernoulli(p=0.2)", "gilbert_elliott(p=0.2,L=4)",
+              "bernoulli(p=0.1)", "gilbert_elliott(p=0.1,L=4)", "gilbert_elliott(p=0.1,L=16)"]
 
 plt.rcParams.update({
     "figure.dpi": 120,
@@ -126,6 +137,7 @@ def load(run_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame | None]:
     # 図に使う送信量: パケットごとにエントロピー符号化した実際の送信量（ヘッダ込み）。
     #   coding 列の無い古い結果（固定長で送っていた版）は、上のエントロピーからの理想値を使う
     df["rate_kb_per_frame"] = df["bytes_per_frame"] / 1024 if "coding" in df else df["entropy_kb_per_frame"]
+    df = with_loss_family(df)
 
     gop_path = run_dir / "gop_curve.csv"
     gop = None
@@ -133,7 +145,7 @@ def load(run_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame | None]:
         gop = pd.read_csv(gop_path)
         gop["scheme"] = gop["scheme"].map(upgrade_legacy_rdc_name)
         gop["bits"] = gop["bits"].astype("Int64")
-        loss_map = df[["loss", "loss_model", "loss_p"]].drop_duplicates("loss")
+        loss_map = df[["loss", "loss_model", "loss_p", "burst_len", "loss_family"]].drop_duplicates("loss")
         gop = gop.merge(loss_map, on="loss", how="left")
     # 同じモデルに分割点が複数ある（論文の 12 条件）ので、以降の図と表は「条件」（モデルと分割点の組）ごとにまとめる。
     #   model 列を条件の名前（論文の略称 RN-L2 など）に置き換え、論文の順に並べる
@@ -168,9 +180,67 @@ def models_of(df: pd.DataFrame) -> list[str]:
     return list(dict.fromkeys(df["model"]))
 
 
-def by_loss_model(df: pd.DataFrame, m: str) -> pd.DataFrame:
-    """損失モデル m の行と、基準になるロスなし（loss_p = 0）の行。損失モデルどうしは混ぜない。"""
-    return df[(df.loss_model == m) | (df.loss_p == 0)]
+# ---------------------------------------------------------------- 損失の系列（損失モデル × バースト長）
+#
+# 図と表は「損失の系列」ごとに分ける: Bernoulli・Gilbert-Elliott をバースト長 L ごと（gilbert_elliott(L=4) など）・frame。
+# 同じ損失率 p で L の違う Gilbert-Elliott を混ぜないため（混ぜると表が重複したり、別の L が平均されたりする）。
+
+def with_loss_family(df: pd.DataFrame) -> pd.DataFrame:
+    """burst_len 列（Gilbert-Elliott 以外は NaN）と loss_family 列を付ける。既にあればそのまま返す。
+
+    burst_len 列の無い結果は、loss 列の名前（gilbert_elliott(p=0.1,L=4) の L=4）から読む。
+    """
+    if "loss_family" in df:
+        return df
+    df = df.copy()
+    from_name = [float(m.group(1)) if lm == "gilbert_elliott" and (m := re.search(r"L=([0-9.]+)", str(loss)))
+                 else np.nan for lm, loss in zip(df["loss_model"], df["loss"])]
+    # 古い結果（列なし）と新しい結果を merge_results でまとめると、列はあっても空欄の行ができるので、行ごとに補う
+    burst = pd.to_numeric(df["burst_len"], errors="coerce") if "burst_len" in df else pd.Series(np.nan, index=df.index)
+    df["burst_len"] = burst.fillna(pd.Series(from_name, index=df.index))
+    df["loss_family"] = [f"gilbert_elliott(L={b:g})" if lm == "gilbert_elliott" and np.isfinite(b) else lm
+                         for lm, b in zip(df["loss_model"], df["burst_len"])]
+    return df
+
+
+def _family_parts(f: str) -> tuple[str, float]:
+    m = re.fullmatch(r"(\w+)\(L=([0-9.]+)\)", f)
+    return (m.group(1), float(m.group(2))) if m else (f, 0.0)
+
+
+def family_key(f: str) -> tuple[int, float]:
+    """系列の並び順: Bernoulli → Gilbert-Elliott（L の小さい順）→ frame → それ以外。"""
+    model, burst = _family_parts(f)
+    return (LOSS_MODELS.index(model) if model in LOSS_MODELS else len(LOSS_MODELS), burst)
+
+
+def family_label(f: str) -> str:
+    """図と表に出す系列の名前（例: Gilbert-Elliott (L=4)）。"""
+    model, burst = _family_parts(f)
+    name = LOSS_MODEL_LABEL.get(model, model)
+    return f"{name} (L={burst:g})" if burst else name
+
+
+def family_slug(f: str) -> str:
+    """ファイル名に使う系列の名前（例: gilbert_elliott_L4）。"""
+    model, burst = _family_parts(f)
+    return f"{model}_L{burst:g}" if burst else model
+
+
+def loss_families(df: pd.DataFrame) -> list[str]:
+    """ロスありの行にある系列（family_key の順）。"""
+    df = with_loss_family(df)
+    return sorted(set(df.loc[df.loss_p > 0, "loss_family"]), key=family_key)
+
+
+def by_family(df: pd.DataFrame, f: str) -> pd.DataFrame:
+    """系列 f の行と、基準になるロスなし（loss_p = 0）の行。系列どうしは混ぜない。"""
+    return df[(df.loss_family == f) | (df.loss_p == 0)]
+
+
+def short_loss(loss: str) -> str:
+    """損失条件の短い表示（gilbert_elliott → GE）。"""
+    return loss.replace("gilbert_elliott", "GE")
 
 
 def scheme_legend(fig: plt.Figure) -> None:
@@ -187,12 +257,10 @@ def save(fig: plt.Figure, path: Path) -> None:
 # ---------------------------------------------------------------- 図
 
 def plot_agreement_vs_loss(df: pd.DataFrame, out_dir: Path) -> None:
-    """損失モデルごとに、行=モデル・列=ビット数のパネルで 損失率 → 一致率 を描く。"""
+    """損失の系列ごとに、行=モデル・列=ビット数のパネルで 損失率 → 一致率 を描く。"""
     models, bits_list = models_of(df), sorted(df.bits.dropna().unique())
-    for m in LOSS_MODELS:
-        sub = by_loss_model(df, m)
-        if sub.loss_p.max() == 0:
-            continue
+    for f in loss_families(df):
+        sub = by_family(df, f)
         fig, axes = plt.subplots(len(models), len(bits_list), figsize=(3.2 * len(bits_list), 2.4 * len(models)),
                                  sharex=True, sharey="row", squeeze=False)
         for i, model in enumerate(models):
@@ -211,17 +279,16 @@ def plot_agreement_vs_loss(df: pd.DataFrame, out_dir: Path) -> None:
                     ax.set_ylabel(f"{model}\nagreement")
                 if i == len(models) - 1:
                     ax.set_xlabel("loss probability p")
-        fig.suptitle(f"Top-1 agreement vs. packet loss — {LOSS_MODEL_LABEL[m]} (band: 95% CI)", y=1.03)
+        fig.suptitle(f"Top-1 agreement vs. packet loss — {family_label(f)} (band: 95% CI)", y=1.03)
         scheme_legend(fig)
         fig.tight_layout(rect=(0, 0, 1, 0.97))
-        save(fig, out_dir / f"agreement_vs_loss_{m}.png")
+        save(fig, out_dir / f"agreement_vs_loss_{family_slug(f)}.png")
 
 
 def plot_drop_heatmap(df: pd.DataFrame, out_dir: Path) -> None:
     """方式 × 損失条件の agreement_drop（モデル平均）。ビット数ごとにパネルを分ける。"""
     lossy = df[df.loss_p > 0]
-    order = (lossy[["loss", "loss_model", "loss_p"]].drop_duplicates()
-             .assign(k=lambda x: x.loss_model.map(LOSS_MODELS.index)).sort_values(["k", "loss_p"])["loss"].tolist())
+    order = loss_order(lossy)
     bits_list = sorted(df.bits.dropna().unique())
     tables = [lossy[lossy.bits == b].pivot_table(index="scheme", columns="loss", values="agreement_drop", observed=True)
               .reindex(index=SCHEMES, columns=order) for b in bits_list]
@@ -240,7 +307,7 @@ def plot_drop_heatmap(df: pd.DataFrame, out_dir: Path) -> None:
             if not np.isnan(v):
                 ax.text(c, r, f"{v:.2f}", ha="center", va="center", fontsize=7,
                         color="white" if v > vmax * 0.6 else "#0b0b0b")
-    axes[-1, 0].set_xticklabels([o.replace("gilbert_elliott", "GE").replace(",L=4", "") for o in order],
+    axes[-1, 0].set_xticklabels([short_loss(o) for o in order],
                                 rotation=45, ha="right")
     fig.colorbar(im, ax=axes[:, 0].tolist(), label="agreement drop vs. no loss (mean over models)", shrink=0.8)
     fig.suptitle("Agreement drop caused by packet loss")
@@ -248,15 +315,15 @@ def plot_drop_heatmap(df: pd.DataFrame, out_dir: Path) -> None:
 
 
 def dpcm_minus_fd(df: pd.DataFrame) -> pd.DataFrame:
-    """(model, bits, loss_model, loss_p) ごとの agreement(D+DZ) - agreement(F+Sym)。"""
+    """(model, bits, loss_family, loss_p) ごとの agreement(D+DZ) - agreement(F+Sym)。"""
     rows = []
-    for m in LOSS_MODELS:
-        sub = by_loss_model(df, m)
+    for f in loss_families(df):
+        sub = by_family(df, f)
         p = sub.pivot_table(index=["model", "bits", "loss_p"], columns="scheme", values="agreement", observed=True)
         if not {"D+DZ", "F+Sym"} <= set(p.columns):
             continue
         d = (p["D+DZ"] - p["F+Sym"]).rename("diff").reset_index()
-        d["loss_model"] = m
+        d["loss_family"] = f
         rows.append(d)
     return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
 
@@ -267,16 +334,17 @@ def crossover_table(diff: pd.DataFrame) -> pd.DataFrame:
         below = g[g["diff"] < 0].loss_p
         return below.min() if not below.empty else np.nan
 
-    t = diff.groupby(["model", "bits", "loss_model"], observed=True).apply(first_below, include_groups=False).unstack("loss_model")
-    return t.reindex(columns=[m for m in LOSS_MODELS if m in t.columns])
+    t = diff.groupby(["model", "bits", "loss_family"], observed=True).apply(first_below, include_groups=False).unstack("loss_family")
+    t = t.reindex(columns=sorted(t.columns, key=family_key))
+    return t.rename(columns=family_label)
 
 
 def plot_dpcm_vs_fd(diff: pd.DataFrame, models: list[str], out_dir: Path) -> None:
-    """行=損失モデル、列=モデルで、D+DZ − F+Sym を損失率に対して描く（線=ビット数）。"""
+    """行=損失の系列、列=モデルで、D+DZ − F+Sym を損失率に対して描く（線=ビット数）。"""
     if diff.empty:
         return
     bits_list = sorted(diff.bits.dropna().unique())
-    lms = [m for m in LOSS_MODELS if m in diff.loss_model.unique()]
+    lms = sorted(diff.loss_family.unique(), key=family_key)
     fig, axes = plt.subplots(len(lms), len(models), figsize=(2.9 * len(models), 2.3 * len(lms)),
                              sharex=True, sharey=True, squeeze=False)
     for i, m in enumerate(lms):
@@ -284,12 +352,12 @@ def plot_dpcm_vs_fd(diff: pd.DataFrame, models: list[str], out_dir: Path) -> Non
             ax = axes[i, j]
             ax.axhline(0, color="#52514e", linewidth=0.8)
             for k, b in enumerate(bits_list):
-                g = diff[(diff.loss_model == m) & (diff.model == model) & (diff.bits == b)].sort_values("loss_p")
+                g = diff[(diff.loss_family == m) & (diff.model == model) & (diff.bits == b)].sort_values("loss_p")
                 ax.plot(g.loss_p, g["diff"], marker="o", color=SERIES_COLORS[k % len(SERIES_COLORS)], label=f"{b} bit")
             if i == 0:
                 ax.set_title(model)
             if j == 0:
-                ax.set_ylabel(f"{LOSS_MODEL_LABEL[m]}\nD+DZ − F+Sym")
+                ax.set_ylabel(f"{family_label(m)}\nD+DZ − F+Sym")
             if i == len(lms) - 1:
                 ax.set_xlabel("loss probability p")
     handles, labels = axes[0, 0].get_legend_handles_labels()
@@ -301,7 +369,7 @@ def plot_dpcm_vs_fd(diff: pd.DataFrame, models: list[str], out_dir: Path) -> Non
 
 def plot_gop_curves(gop: pd.DataFrame, out_dir: Path, bits: int) -> None:
     """モデルごとに、GoP 内の位置 → 一致率・特徴 MSE を、代表的な損失条件ごとに描く。"""
-    losses = [l for l in GOP_LOSSES if l in set(gop.loss)]
+    losses = [l for l in GOP_LOSSES if l in set(gop.loss)][:4]
     for model in models_of(gop):
         sub = gop[(gop.model == model) & (gop.bits == bits)]
         if sub.empty:
@@ -316,7 +384,7 @@ def plot_gop_curves(gop: pd.DataFrame, out_dir: Path, bits: int) -> None:
                 style = {**SCHEME_STYLE[s], "markersize": 3}
                 axes[0, j].plot(g.gop_position, g.agreement, **style)
                 axes[1, j].plot(g.gop_position, g.feature_mse, **style)
-            axes[0, j].set_title(loss.replace(",L=4", ", L=4"))
+            axes[0, j].set_title(short_loss(loss).replace(",L=", ", L="))
             axes[1, j].set_xlabel("position in GoP (0 = I-frame)")
             axes[1, j].set_yscale("log")
         axes[0, 0].set_ylabel("agreement")
@@ -388,11 +456,11 @@ def plot_loss_rate_check(df: pd.DataFrame, out_dir: Path) -> None:
     lim = max(lossy.loss_p.max(), lossy.loss_rate.max()) * 1.08
     ax.plot([0, lim], [0, lim], color="#8a8984", linewidth=0.8, linestyle="--", label="y = x")
     rng = np.random.default_rng(0)
-    for k, m in enumerate(LOSS_MODELS):
-        g = lossy[lossy.loss_model == m]
+    for k, f in enumerate(loss_families(df)):
+        g = lossy[lossy.loss_family == f]
         jitter = rng.uniform(-0.002, 0.002, len(g))  # 同じ loss_p の点が重ならないよう少しずらす
-        ax.scatter(g.loss_p + jitter, g.loss_rate, s=14, color=SERIES_COLORS[k], edgecolor="white", linewidth=0.5,
-                   label=LOSS_MODEL_LABEL[m])
+        ax.scatter(g.loss_p + jitter, g.loss_rate, s=14, color=SERIES_COLORS[k % len(SERIES_COLORS)], edgecolor="white",
+                   linewidth=0.5, label=family_label(f))
     ax.set_xlim(0, lim)
     ax.set_ylim(0, lim)
     ax.set_xlabel("configured loss probability p")
@@ -519,10 +587,12 @@ def bd_accuracy(rate1, acc1, rate2, acc2) -> float:
 def bd_table(df: pd.DataFrame, anchor: str = ANCHOR) -> pd.DataFrame:
     """(条件, 損失条件, 方式) ごとに、同じ条件・損失条件の anchor に対する BD-rate / BD-accuracy を求める。
 
-    列: model, loss, loss_model, loss_p, scheme, num_points, bd_rate, bd_accuracy。anchor が結果に無ければ空。
+    列: model, loss, loss_model, loss_p, burst_len, loss_family, scheme, num_points, bd_rate, bd_accuracy。
+    anchor が結果に無ければ空。
     """
     if anchor not in set(df.scheme):
         return pd.DataFrame()
+    df = with_loss_family(df)
     rows = []
     for (model, loss), g in df.groupby(["model", "loss"], observed=True, sort=False):
         base = g[g.scheme == anchor]
@@ -534,7 +604,7 @@ def bd_table(df: pd.DataFrame, anchor: str = ANCHOR) -> pd.DataFrame:
                 continue
             args = (base.rate_kb_per_frame, base.agreement, c.rate_kb_per_frame, c.agreement)
             rows.append({"model": model, "loss": loss, "loss_model": g.loss_model.iloc[0], "loss_p": g.loss_p.iloc[0],
-                         "scheme": s, "num_points": len(c), "bd_rate": bd_rate(*args), "bd_accuracy": bd_accuracy(*args)})
+                         "burst_len": g.burst_len.iloc[0], "loss_family": g.loss_family.iloc[0], "scheme": s, "num_points": len(c), "bd_rate": bd_rate(*args), "bd_accuracy": bd_accuracy(*args)})
     t = pd.DataFrame(rows)
     if not t.empty:
         t["model"] = pd.Categorical(t["model"], categories=df["model"].cat.categories, ordered=True)
@@ -559,9 +629,10 @@ def md_table(t: pd.DataFrame, digits: int = 3) -> str:
 
 
 def bd_sections(bd: pd.DataFrame) -> list[str]:
-    """summary.md の BD-rate / BD-accuracy の節。損失モデルごとに 1 表（行 = 条件 × 損失率、列 = 方式）、末尾に条件平均。"""
+    """summary.md の BD-rate / BD-accuracy の節。損失の系列ごとに 1 表（行 = 条件 × 損失率、列 = 方式）、末尾に条件平均。"""
     if bd.empty:
         return []
+    bd = with_loss_family(bd)
     cols = [s for s in SCHEMES if s in set(bd.scheme)]
     parts = []
     for value, title, unit, note in [
@@ -576,11 +647,10 @@ def bd_sections(bd: pd.DataFrame) -> list[str]:
                   + ("（頭打ちの点を除いた後）" if value == "bd_rate" else "・同じ送信量の点がある")
                   + "・2 曲線の範囲が重ならない）。"
                   "「平均」の行は計算できた条件だけの単純平均で、列ごとに平均した条件が違う。その数は「件数」の行（計算できた数/条件数）。", ""]
-        # ロスありの損失モデルごとに 1 表（ロスなしの行を基準として先頭に入れる）。ロスなしだけの結果なら 1 表だけ
-        lossy = [m for m in LOSS_MODELS if ((bd.loss_model == m) & (bd.loss_p > 0)).any()]
-        for m in lossy or [None]:
-            sub = bd[(bd.loss_model == m) | (bd.loss_p == 0)] if m else bd[bd.loss_p == 0]
-            label = LOSS_MODEL_LABEL[m] if m else "ロスなし"
+        # ロスありの系列ごとに 1 表（ロスなしの行を基準として先頭に入れる）。ロスなしだけの結果なら 1 表だけ
+        for m in loss_families(bd) or [None]:
+            sub = by_family(bd, m) if m else bd[bd.loss_p == 0]
+            label = family_label(m) if m else "ロスなし"
             # pivot_table は全方式が NaN の行を落とす（dropna=False だと存在しない組み合わせまで作る）ので、unstack で
             #   結果にある (条件, 損失率) の行をすべて残す
             t = (sub.set_index(["model", "loss_p", "scheme"])[value].unstack("scheme")
@@ -617,15 +687,14 @@ def write_summary(df: pd.DataFrame, diff: pd.DataFrame, run_dir: Path, path: Pat
         parts += ["## D+DZ が F+Sym を下回り始める損失率", "",
                   "空欄は、評価した範囲では下回らなかったことを表す。", "",
                   md_table(crossover_table(diff)), ""]
-    for m in LOSS_MODELS:
-        sub = by_loss_model(df, m)
-        if sub.loss_p.max() == 0:
-            continue
-        parts += [f"## 一致率: {LOSS_MODEL_LABEL[m]}", "",
+    for f in loss_families(df):
+        sub = by_family(df, f)
+        parts += [f"## 一致率: {family_label(f)}", "",
                   md_table(sub.pivot_table(index=["model", "bits", "loss_p"], columns="scheme", values="agreement", observed=True)
                            .reindex(columns=SCHEMES)), ""]
     if bd is not None:
         parts += bd_sections(bd)
+        parts += burst_sections(bd)
     path.write_text("\n".join(parts), encoding="utf-8")
     print(f"  {path}")
 
@@ -646,11 +715,11 @@ def rdc_schemes(df: pd.DataFrame) -> list[str]:
 
 
 def loss_order(df: pd.DataFrame) -> list[str]:
-    """損失条件の並び（ロスなし → 損失モデルの順 → 損失率の順）。"""
-    t = df[["loss", "loss_model", "loss_p"]].drop_duplicates("loss")
-    t = t.assign(k=[(0, 0) if p == 0 else (1 + LOSS_MODELS.index(m) if m in LOSS_MODELS else 9, p)
-                    for m, p in zip(t.loss_model, t.loss_p)])
-    return t.sort_values("k")["loss"].tolist()
+    """損失条件の並び（ロスなし → 損失の系列の順（family_key）→ 損失率の順）。"""
+    t = with_loss_family(df)[["loss", "loss_family", "loss_p"]].drop_duplicates("loss")
+    keys = {loss: (0, (0, 0.0), 0.0) if p == 0 else (1, family_key(f), p)
+            for loss, f, p in zip(t.loss, t.loss_family, t.loss_p)}
+    return sorted(keys, key=keys.get)
 
 
 def _mean_cell(v: pd.Series, best: bool, digits: int = 1) -> str:
@@ -662,14 +731,14 @@ def _mean_cell(v: pd.Series, best: bool, digits: int = 1) -> str:
     return (f"**{m}**" if best else m) + f" ({n}/{total})"
 
 
-def bd_overview(bd: pd.DataFrame, cols: list[str], losses: list[str], value: str) -> str:
+def bd_overview(bd: pd.DataFrame, cols: list[str], losses: list[str], value: str, overall: bool = True) -> str:
     """行 = 損失条件、列 = 方式で、条件平均の BD 値（件数付き）を並べた Markdown の表。各行で最も良い値を太字にする。
 
     最後に「ロスあり全体」（ロスありの全ての (条件, 損失条件) の平均）の行を付ける。
     BD-rate は小さいほど、BD-accuracy は大きいほど良い。
     """
     better = min if value == "bd_rate" else max
-    rows = [(loss, bd[bd.loss == loss]) for loss in losses] + [("ロスあり全体", bd[bd.loss_p > 0])]
+    rows = [(loss, bd[bd.loss == loss]) for loss in losses] + ([("ロスあり全体", bd[bd.loss_p > 0])] if overall else [])
     lines = ["| 損失条件 | " + " | ".join(cols) + " |", "|---|" + "---|" * len(cols)]
     for label, sub in rows:
         if sub.empty:
@@ -756,7 +825,7 @@ def plot_rdc_policies(df: pd.DataFrame, out_dir: Path) -> None:
             if i == 0:
                 ax.set_title(model)
             if j == 0:
-                ax.set_ylabel(f"{cond.replace(',L=4', '')}\nagreement")
+                ax.set_ylabel(f"{short_loss(cond)}\nagreement")
             if i == len(conds) - 1:
                 ax.set_xlabel("size [KB/frame]")
     handles = [plt.Line2D([], [], **SCHEME_STYLE.get(s, {}), label=s) for s in shown]
@@ -765,6 +834,83 @@ def plot_rdc_policies(df: pd.DataFrame, out_dir: Path) -> None:
     fig.suptitle("RDC NACK policies: rate vs. agreement (points: bits; upper left is better)",
                  y=1.0 + 0.045 * (1 + (len(shown) - 1) // 7) + 0.02, va="bottom")
     save(fig, out_dir / "rdc_policies.png")
+
+
+# ---------------------------------------------------------------- バースト長の影響
+
+def burst_losses(bd: pd.DataFrame) -> list[str]:
+    """バースト長の比較に使う損失条件（損失率の順、同じ損失率ではバースト長の順。Bernoulli は先頭）。
+
+    Gilbert-Elliott にバースト長が 2 つ以上ある損失率だけを使う。無ければ空。
+    """
+    if bd.empty:
+        return []
+    bd = with_loss_family(bd)
+    ge = bd[(bd.loss_model == "gilbert_elliott") & (bd.loss_p > 0) & bd.burst_len.notna()]
+    ps = [p for p, g in ge.groupby("loss_p") if g.burst_len.nunique() >= 2]
+    t = bd[bd.loss_p.isin(ps) & bd.loss_model.isin(["bernoulli", "gilbert_elliott"])]
+    t = t.assign(bx=burst_axis(t))[["loss", "loss_p", "bx"]].drop_duplicates("loss")
+    return t.sort_values(["loss_p", "bx"])["loss"].tolist()
+
+
+def burst_axis(df: pd.DataFrame) -> pd.Series:
+    """バースト長の軸の値。Gilbert-Elliott は平均バースト長 L、Bernoulli（独立なロス）は 1（GE の L=1 とは重なるので、L は 2 以上で使う）。"""
+    return df.burst_len.where(df.loss_model == "gilbert_elliott", 1.0)
+
+
+def burst_sections(bd: pd.DataFrame) -> list[str]:
+    """summary.md の「バースト長ごとの BD-rate / BD-accuracy」の節（行 = 損失条件、列 = 方式、条件平均）。"""
+    losses = burst_losses(bd)
+    if not losses:
+        return []
+    cols = [s for s in SCHEMES if s in set(bd.scheme)]
+    return [f"## バースト長ごとの BD-rate / BD-accuracy（{ANCHOR} を基準、条件平均）", "",
+            "同じ損失率で、Bernoulli（独立なロス）と Gilbert-Elliott の平均バースト長 L を並べる。"
+            "括弧は（計算できた条件の数/条件の数）。各行で最も良い値を太字にする。"
+            "図は burst_length.png（同じ平均）。平均は計算できた条件だけで取るので、件数が行によって違うときは、"
+            "平均した条件の組が違うことに注意（BD-rate は損失率が高いと件数が減りやすい）。", "",
+            "### BD-rate [%]（負 = 少ない送信量で同じ一致率）", "",
+            bd_overview(bd, cols, losses, "bd_rate", overall=False), "",
+            "### BD-accuracy [pt]（正 = 同じ送信量で一致率が高い）", "",
+            bd_overview(bd, cols, losses, "bd_accuracy", overall=False), ""]
+
+
+def plot_burst_length(bd: pd.DataFrame, out_dir: Path) -> None:
+    """横軸 = バースト長（左端は Bernoulli）、行 = BD-rate / BD-accuracy（条件平均）、列 = 損失率、線 = 方式。"""
+    losses = burst_losses(bd)
+    if not losses:
+        return
+    sub = bd[bd.loss.isin(losses)]
+    sub = sub.assign(bx=burst_axis(sub))
+    ps = sorted(sub.loss_p.unique())
+    xs = sorted(sub.bx.unique())
+    shown = [s for s in SCHEMES if s in set(sub.scheme)]
+    fig, axes = plt.subplots(2, len(ps), figsize=(3.2 * len(ps), 5.2), sharex=True, sharey="row", squeeze=False)
+    for j, p in enumerate(ps):
+        for i, (value, ylabel) in enumerate([("bd_rate", f"BD-rate vs. {ANCHOR} [%]"),
+                                             ("bd_accuracy", f"BD-accuracy vs. {ANCHOR} [pt]")]):
+            ax = axes[i, j]
+            ax.axhline(0, color=SCHEME_STYLE[ANCHOR]["color"], linewidth=1.0, linestyle=":")  # 基準（D+DZ）
+            for s in shown:
+                g = sub[(sub.loss_p == p) & (sub.scheme == s)].groupby("bx")[value].mean().dropna()
+                ax.plot(g.index, g.values, **SCHEME_STYLE.get(s, {}))
+            ax.set_xscale("log", base=2)
+            ax.set_xticks(xs, ["Bern." if x == 1 else f"{x:g}" for x in xs])
+            ax.minorticks_off()
+            if i == 0:
+                ax.set_title(f"p = {p:g}")
+            if j == 0:
+                ax.set_ylabel(ylabel)
+            if i == 1:
+                ax.set_xlabel("mean burst length L [packets]")
+    handles = [plt.Line2D([], [], **SCHEME_STYLE.get(s, {}), label=s) for s in shown]
+    handles.append(plt.Line2D([], [], color=SCHEME_STYLE[ANCHOR]["color"], linestyle=":", label=f"{ANCHOR} (= 0)"))
+    fig.tight_layout()
+    ncol = min(len(handles), 6)
+    fig.legend(handles=handles, loc="lower center", ncol=ncol, bbox_to_anchor=(0.5, 1.0))
+    fig.suptitle("Effect of burst length (mean over computable conditions, counts in summary.md; Bern. = independent loss)",
+                 y=1.0 + 0.05 * (1 + (len(handles) - 1) // ncol) + 0.02, va="bottom")
+    save(fig, out_dir / "burst_length.png")
 
 
 def main() -> None:
@@ -801,6 +947,7 @@ def main() -> None:
     if not bd.empty:
         bd.to_csv(out_dir / f"bd_vs_{ANCHOR}.csv", index=False)
         print(f"  {out_dir / f'bd_vs_{ANCHOR}.csv'}")
+        plot_burst_length(bd, out_dir)
     else:
         print(f"  {ANCHOR} の結果が無いので、BD-rate / BD-accuracy は出しません")
     write_summary(df, diff, args.run_dir, out_dir / "summary.md", bd)

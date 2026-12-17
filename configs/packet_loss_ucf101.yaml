@@ -81,8 +81,8 @@ schemes:
   - {name: D+DZ+QA, scheme: dpcm, p_quant: dz, p_step: adaptive}   # 論文の設定（P フレームごとに q を決め直す）
   - {name: D+DZ+S2, scheme: dpcm, p_quant: dz, streams: 2}   # 2 系列（t は t−2 を参照）
   - {name: D+DZ+S5, scheme: dpcm, p_quant: dz, streams: 5}   # 5 系列（t は t−5 を参照）
-  - {name: RDC, scheme: dpcm, p_quant: dz, rdc: true, feedback_delay: 1}    # NACK が次のフレームまでに届く
-  - {name: RDC3, scheme: dpcm, p_quant: dz, rdc: true, feedback_delay: 3}   # NACK が 3 フレーム後に届く
+  - {name: RDC, scheme: dpcm, p_quant: dz, rdc: true, feedback_delay: 1, nack: any}    # NACK が次のフレームまでに届く
+  - {name: RDC3, scheme: dpcm, p_quant: dz, rdc: true, feedback_delay: 3, nack: any}   # NACK が 3 フレーム後に届く
   - {name: D+DZ+FEC10, scheme: dpcm, p_quant: dz, fec: 0.1}    # パリティ 10%（k=20 なら m=2）
   - {name: D+DZ+FEC25, scheme: dpcm, p_quant: dz, fec: 0.25}   # パリティ 25%（k=20 なら m=5）
   - {name: D+DZ+G10, scheme: dpcm, p_quant: dz, gop: 10}       # GoP 10（30 フレームに I が 3 枚）

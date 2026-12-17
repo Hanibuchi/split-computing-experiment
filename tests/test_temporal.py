@@ -1460,3 +1460,54 @@ def test_plot_bd_sections_layout():
     # ロスなしだけ → 表は 1 つ
     only = "\n".join(plot.bd_sections(bd[bd.loss_p == 0]))
     assert only.count("### ロスなし") == 2  # BD-rate と BD-accuracy の節に 1 つずつ
+
+
+def _burst_results():
+    """Bernoulli と GE（L = 2 / 8）の p = 0.05、ロスなしの合成結果（D+DZ と F+Sym、ビット数 3 点）。"""
+    import pandas as pd
+
+    rows = []
+    for loss, model, p, burst in [("no_loss", "bernoulli", 0.0, None), ("bernoulli(p=0.05)", "bernoulli", 0.05, None),
+                                  ("gilbert_elliott(p=0.05,L=2)", "gilbert_elliott", 0.05, 2.0),
+                                  ("gilbert_elliott(p=0.05,L=8)", "gilbert_elliott", 0.05, 8.0)]:
+        for scheme, scale in [("D+DZ", 1.0), ("F+Sym", 2.0 if burst != 8.0 else 1.5)]:
+            for bits, r, a in [(2, 10.0, 0.5), (4, 20.0, 0.7), (8, 40.0, 0.8)]:
+                rows.append({"model": "resnet50", "split_point": "layer2", "scheme": scheme, "bits": bits, "loss": loss,
+                             "loss_model": model, "loss_p": p, "burst_len": burst, "rate_kb_per_frame": r * scale,
+                             "agreement": a - p, "loss_rate": p})
+    return pd.DataFrame(rows)
+
+
+def test_plot_loss_families():
+    """損失の系列は Bernoulli → GE（L の小さい順）。burst_len 列が無い結果は loss の名前から L を読む。"""
+    plot = _load_script("packet_loss_plot")
+    df = plot.with_loss_family(_burst_results())
+    assert plot.loss_families(df) == ["bernoulli", "gilbert_elliott(L=2)", "gilbert_elliott(L=8)"]
+    assert plot.family_label("gilbert_elliott(L=8)") == "Gilbert-Elliott (L=8)"
+    assert plot.family_slug("gilbert_elliott(L=8)") == "gilbert_elliott_L8" and plot.family_slug("bernoulli") == "bernoulli"
+    old = plot.with_loss_family(_burst_results().drop(columns="burst_len"))
+    assert (old.loss_family == df.loss_family).all()
+    assert plot.loss_order(df) == ["no_loss", "bernoulli(p=0.05)", "gilbert_elliott(p=0.05,L=2)", "gilbert_elliott(p=0.05,L=8)"]
+
+
+def test_plot_bd_by_burst_length(tmp_path):
+    """同じ p で L の違う GE は、BD の表で別の系列になり、バースト長の表と図が出る。"""
+    plot = _load_script("packet_loss_plot")
+    df = plot.label_conditions(plot.with_loss_family(_burst_results()))
+    bd = plot.bd_table(df)
+    assert set(bd.loss_family) == {"bernoulli", "gilbert_elliott(L=2)", "gilbert_elliott(L=8)"}
+    text = "\n".join(plot.bd_sections(bd))
+    assert "### Gilbert-Elliott (L=2)" in text and "### Gilbert-Elliott (L=8)" in text
+    assert plot.burst_losses(bd) == ["bernoulli(p=0.05)", "gilbert_elliott(p=0.05,L=2)", "gilbert_elliott(p=0.05,L=8)"]
+    burst = "\n".join(plot.burst_sections(bd))
+    assert "バースト長ごと" in burst and "| gilbert_elliott(p=0.05,L=8) | **+50.0** (1/1) |" in burst
+    plot.plot_burst_length(bd, tmp_path)
+    assert (tmp_path / "burst_length.png").exists()
+    # GE の L が 1 つだけなら、バースト長の表と図は出さない
+    one = bd[bd.loss != "gilbert_elliott(p=0.05,L=8)"]
+    assert plot.burst_losses(one) == [] and plot.burst_sections(one) == []
+    # 一致率の図・D+DZ − F+Sym の表も系列ごと
+    plot.plot_agreement_vs_loss(df.assign(agreement_ci95=0.0), tmp_path)
+    assert (tmp_path / "agreement_vs_loss_gilbert_elliott_L8.png").exists()
+    assert list(plot.crossover_table(plot.dpcm_minus_fd(df)).columns) == [
+        "Bernoulli", "Gilbert-Elliott (L=2)", "Gilbert-Elliott (L=8)"]

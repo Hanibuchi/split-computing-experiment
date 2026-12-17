@@ -105,6 +105,73 @@ def test_build_nack_policy_errors_and_defaults():
     assert build_nack_policy("excess").threshold == 2.0
 
 
+def test_binomial_quantile():
+    from splitcomp.temporal.nack import binomial_quantile
+
+    assert binomial_quantile(60, 0.0, 0.5) == 0
+    assert binomial_quantile(60, 1.0, 0.5) == 60
+    assert binomial_quantile(10, 0.01, 0.5) == 0  # P(X = 0) = 0.904 ≥ 0.5
+    assert binomial_quantile(100, 0.05, 0.5) == 5  # 中央値 ≈ 平均 5
+    assert binomial_quantile(100, 0.05, 0.3) < binomial_quantile(100, 0.05, 0.5) < binomial_quantile(100, 0.05, 0.7)
+    # k が大きく (1 − p)^k が 0 に潰れても、中央値 ≈ k·p を返す
+    assert binomial_quantile(8000, 0.1, 0.5) == 800
+    assert binomial_quantile(2000, 0.5, 0.5) == 1000
+    # 定義どおり: P(X ≤ m) ≥ q となる最小の m
+    k, p, q = 60, 0.1, 0.7
+    cdf = lambda m: sum(math.comb(k, i) * p**i * (1 - p) ** (k - i) for i in range(m + 1))
+    m = binomial_quantile(k, p, q)
+    assert cdf(m) >= q > cdf(m - 1)
+
+
+def test_quantile_follows_loss_rate():
+    """ロス率が低いと 1 パケットでも NACK（元の RDC）、高いと普通の程度のロスは許容し、それより多いと NACK する。"""
+    low = build_nack_policy("quantile", 0.5)
+    assert low.window is None  # 既定は全フレームで推定し続ける
+    assert not low.should_nack(_report(0, "I", k=100, lost=1))  # 最初のフレームは I を許容（keep_i と同じ）
+    for t in range(1, 20):
+        low.should_nack(_report(t, k=100, lost=0))
+    assert low.p_hat < 0.001
+    assert low.should_nack(_report(20, k=100, lost=1))  # 分位点 0 → 1 パケットでも NACK
+
+    high = build_nack_policy("quantile", 0.5)
+    high.should_nack(_report(0, "I", k=100, lost=10))  # p̂ = 0.1（I は許容）
+    assert not high.should_nack(_report(1, ref=0, k=100, lost=10))  # 中央値（10）以下は許容
+    assert high.should_nack(_report(2, ref=0, k=100, lost=20))  # 普通より多い → NACK
+
+
+def test_quantile_nacks_while_no_loss_observed():
+    """quantile は p̂ = 0 のとき keep_i に戻さず、1 パケットでも落ちたら NACK する（I フレームも）。"""
+    p = build_nack_policy("quantile", 0.5)
+    p.should_nack(_report(0, "I", k=10))
+    assert p.should_nack(_report(1, "I", ref=None, k=10, lost=1))
+
+
+def test_quantile_threshold_must_be_a_fraction():
+    for q in (0.0, 1.0, 1.5):
+        with pytest.raises(ValueError):
+            build_nack_policy("quantile", q)
+    assert build_nack_policy("quantile").threshold == 0.5
+    assert build_nack_policy("quantile", window=3).window == 3
+    assert build_nack_policy("estimate").window == 3  # estimate / excess の既定は 3 のまま
+
+
+def test_validate_schemes():
+    """方式の検証: quantile の q は (0, 1)、nack_window は推定するポリシーだけ。以前の既定値 3 は --resume のために許す。"""
+    sweep = _load_sweep()
+
+    def check(**kw):
+        sweep.validate_schemes(PacketLossConfig(schemes=[TemporalSchemeConfig(name="X", **kw)]))
+
+    check(rdc=True, nack="quantile", nack_threshold=0.3)
+    check(rdc=True, nack="quantile", nack_window=None)
+    check(nack_window=3)  # 以前の実行フォルダの config.yaml（全方式に nack_window: 3）
+    check(rdc=True, nack="frame", nack_threshold=0.05, nack_window=3)
+    for kw in [dict(rdc=True, nack="quantile", nack_threshold=1.0), dict(rdc=True, nack="frame", nack_window=None),
+               dict(nack_window=None), dict(rdc=True, nack="estimate", nack_window=0)]:
+        with pytest.raises(SystemExit):
+            check(**kw)
+
+
 # --- 誤差の推定 -----------------------------------------------------------------
 
 
@@ -160,7 +227,7 @@ def test_rdc_recon_with_policies():
     feats = torch.stack([base + 0.01 * t * torch.randn(64, 28, 28) for t in range(30)])
     plain = _run(sweep, feats, p=0.0)
     assert plain.nacks == 0 and plain.forced_intra == 0
-    for nack in ("any", "keep_i", "count", "frame", "chain", "estimate", "excess", "damage"):
+    for nack in ("any", "keep_i", "count", "frame", "chain", "estimate", "excess", "damage", "quantile"):
         assert _run(sweep, feats, p=0.0, nack=nack).bytes == plain.bytes  # ロスなしではどれも同じ
     lossy = _run(sweep, feats)
     assert lossy.nacks > 0 and lossy.forced_intra > 0
@@ -261,3 +328,33 @@ def test_nack_tune_config():
     assert [s.name for s in cfg.schemes] == ["D+DZ", "RDC", "RDC+F5", "RDC+F10", "RDC+F20", "RDC+F5+NI", "RDC+F10+NI"]
     assert cfg.bits == [2, 4, 8] and len(cfg.losses) == 5 and sum(l.p == 0 for l in cfg.losses) == 1
     assert cfg.targets == base.targets and cfg.seeds == base.seeds
+
+
+def test_nack_adaptive_config():
+    """packet_loss_ucf101_nack_adaptive.yaml: RDC+Q30 / Q50 / Q70 を固定しきい値（F5）・元の RDC と比べる。低ロス 0.002 を含む。"""
+    from splitcomp.config import load_config
+
+    configs = Path(__file__).resolve().parents[1] / "configs"
+    cfg = load_config(PacketLossConfig, configs / "packet_loss_ucf101_nack_adaptive.yaml")
+    base = load_config(PacketLossConfig, configs / "packet_loss_ucf101_nack.yaml")
+    assert [s.name for s in cfg.schemes] == ["D+DZ", "RDC", "RDC+F5", "RDC+Q30", "RDC+Q50", "RDC+Q70"]
+    assert [s.nack_threshold for s in cfg.schemes if s.nack == "quantile"] == [0.3, 0.5, 0.7]
+    assert cfg.bits == [2, 4, 8] and min(l.p for l in cfg.losses if l.p > 0) == 0.002
+    assert cfg.targets == base.targets and cfg.seeds == base.seeds
+    sweep = _load_sweep()
+    sweep.validate_schemes(cfg)
+    sweep.validate_schemes(base)
+
+
+def test_resume_reads_old_runs_as_original_rdc(tmp_path):
+    """nack の無い古い config.yaml を再開すると、RDC は nack: any（元の RDC）として読む。nack があればそのまま。"""
+    import yaml
+
+    sweep = _load_sweep()
+    cfg = {"schemes": [{"name": "D+DZ", "scheme": "dpcm", "p_quant": "dz"},
+                       {"name": "RDC", "scheme": "dpcm", "p_quant": "dz", "rdc": True},
+                       {"name": "RDC+F5", "scheme": "dpcm", "p_quant": "dz", "rdc": True, "nack": "frame",
+                        "nack_threshold": 0.05}], "shuffle": True}
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    loaded = sweep.resume_config(tmp_path, [])
+    assert [s.nack for s in loaded.schemes] == ["any", "any", "frame"]

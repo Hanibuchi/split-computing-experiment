@@ -195,12 +195,14 @@ class TemporalSchemeConfig:
     #: RDC の NACK が端末に届くまでのフレーム数 d（フレーム t の NACK は t + d を符号化する前に届く。1 以上）。
     feedback_delay: int = 1
     #: RDC でクラウドが NACK を返す条件（splitcomp.temporal.nack）。"any"（1 パケットでも落ちたら。元の RDC）/ "keep_i" /
-    #: "count" / "frame" / "chain" / "estimate" / "excess" / "damage"（例: RDC+KI / RDC+C5）。rdc: true のときだけ使う。
+    #: "count" / "frame" / "chain" / "estimate" / "excess" / "damage" / "quantile"（例: RDC+KI / RDC+C5 / RDC+Q50）。
+    #: rdc: true のときだけ使う。
     nack: str = "any"
     #: NACK ポリシーのしきい値（意味はポリシーごと。None ならポリシーの既定値）。
     nack_threshold: float | None = None
-    #: estimate / excess でパケット損失率を推定するフレーム数（クリップの最初の n フレーム）。None なら全フレームで推定し続ける。
-    nack_window: int | None = 3
+    #: estimate / excess / quantile でパケット損失率を推定するフレーム数（クリップの最初の n フレーム）。None なら全フレームで
+    #: 推定し続ける。"default" ならポリシーの既定（estimate / excess は 3、quantile は None）。
+    nack_window: int | str | None = "default"
     #: RDC で参照できる無事なフレームが無いときの端末の振る舞い。"intra"（I フレームにする。元の RDC）/ "ref"（壊れていても
     #: 通常の参照先を参照する。例: RDC+NI）。
     rdc_fallback: str = "intra"

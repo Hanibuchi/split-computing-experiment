@@ -76,6 +76,46 @@ def test_packet_loss_main_config():
     assert all(s.restorer is None for s in cfg.schemes)
 
 
+def test_packet_loss_thesis_config():
+    """卒論のメイン実験（packet_loss_ucf101_thesis.yaml）: 方式 8 つ、Bernoulli と GE（L = 2/4/8/16）、ほかは本番と同じ。"""
+    full = load_config(PacketLossConfig, CONFIGS / "packet_loss_ucf101.yaml")
+    cfg = load_config(PacketLossConfig, CONFIGS / "packet_loss_ucf101_thesis.yaml")
+    assert [s.name for s in cfg.schemes] == [
+        "F+Sym", "D+Sym", "D+DZ", "RDC", "D+DZ+FEC10", "D+DZ+FEC25", "D+DZ+G10", "D+DZ+G5",
+    ]
+    # 本番と同じ名前の方式は、定義も本番と同じ（ARQ・H264 などは入れない）。RDC の NACK の条件だけは既定値に任せる
+    import dataclasses
+
+    import yaml
+
+    same = {s.name: s for s in full.schemes}
+    nack_keys = {"nack", "nack_threshold", "nack_window", "rdc_fallback"}
+    strip = lambda s: {k: v for k, v in dataclasses.asdict(s).items() if k not in nack_keys}
+    assert all(strip(s) == strip(same[s.name]) for s in cfg.schemes)
+    assert not any(s.arq or s.codec for s in cfg.schemes)
+    raw = yaml.safe_load((CONFIGS / "packet_loss_ucf101_thesis.yaml").read_text(encoding="utf-8"))
+    raw_rdc = next(s for s in raw["schemes"] if s["name"] == "RDC")
+    assert not nack_keys & set(raw_rdc)  # 既定値を変えれば、この設定の RDC もそれになる
+    # ほかの設定の「元の RDC」は nack: any を明示する（既定値を変えても変わらない）
+    assert {s.name: s.nack for s in full.schemes if s.rdc} == {"RDC": "any", "RDC3": "any"}
+    raw_full = yaml.safe_load((CONFIGS / "packet_loss_ucf101.yaml").read_text(encoding="utf-8"))
+    assert all(s.get("nack") == "any" for s in raw_full["schemes"] if s.get("rdc"))
+    assert sum(l.p == 0 for l in cfg.losses) == 1
+    lossy = [(l.name, l.p, l.burst_len if l.name == "gilbert_elliott" else None) for l in cfg.losses if l.p > 0]
+    ps = [0.02, 0.05, 0.1]
+    assert sorted(lossy, key=str) == sorted([("bernoulli", p, None) for p in ps]
+                                            + [("gilbert_elliott", p, L) for L in (2, 4, 8, 16) for p in ps], key=str)
+    assert len({l.display_name() for l in cfg.losses}) == len(cfg.losses)  # 結果の loss 列で区別できる
+    assert cfg.targets == full.targets and len(cfg.targets) == 12
+    assert (cfg.bits, cfg.gop, cfg.mtu, cfg.seeds, cfg.data) == (full.bits, full.gop, full.mtu, full.seeds, full.data)
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("packet_loss_sweep", CONFIGS.parent / "scripts" / "packet_loss_sweep.py")
+    sweep = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sweep)
+    sweep.validate_schemes(cfg)
+
+
 def test_legacy_config_is_read_as_rdc(tmp_path):
     """旧名（D+DZ+RPS / rps: true、さらに古い D+DZ+PRS / prs: true）の設定も、RDC の設定として読める（以前の実行フォルダを --resume するため）。"""
     path = _write(tmp_path / "old.yaml", {"schemes": [
