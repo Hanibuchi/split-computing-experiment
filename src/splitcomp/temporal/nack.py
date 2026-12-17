@@ -31,11 +31,20 @@ NACK しなかったフレームは、届かなかった要素を concealment（
                P フレームは 欠損率 × mean(届いた差分²) / mean(参照先の f̂²)、I フレームは 欠損率 × mean(届いた (値 − 直前の f̂)²) /
                mean(届いた値²)）を参照の連鎖に沿って足し、threshold（既定 0.01）を超えたら NACK。concealment が hold（欠けた要素を
                参照先・直前の f̂ で補う）である前提の推定なので、hold 以外や restorer とは組み合わせない
+    quantile : ロス率に追従するしきい値。それまでに受けた全パケットから損失率 p̂ を推定し続け（window の既定は None で累積）、
+               k パケットのフレームで落ちた数が二項分布 Bin(k, p̂) の q 分位点（q = threshold、既定 0.5）を超えたら NACK する。
+               ロス率が低い（k·p̂ ≪ 1）と分位点は 0 になり、1 パケットでも落ちたら NACK（元の RDC と同じ）。ロス率が高いと
+               分位点が上がり、そのロス率で普通に起きる程度のロスは許容して、普通より多く落ちたフレームだけを NACK する。
+               q は「どこまでを普通とみなすか」の割合で、ロス率によらない。落ちた数が本当に Bin(k, p̂) に従うなら、
+               NACK されるフレームの割合は高々 1 − q（離散分布なので、ロス率が低いとそれよりずっと少ない）。
+               frame の固定しきい値（5% など）と違い、ロス率が変わっても効き方が大きくは変わらない
 
 any 以外のポリシーは、参照先をたどると NACK 済みのフレームがある（= 端末はそのフレームを壊れたと推論できる）フレームには
 NACK を送らない（重複した NACK を省く）。any は元の RDC と結果を一致させるため、落ちたフレームすべてに NACK を送る。
 
 推定の窓 window を None にすると、最初のフレームだけ keep_i と同じ扱いにして、以降はそれまでの全フレームから p̂ を推定し続ける。
+quantile は最初のフレームだけ keep_i と同じ扱いにし、p̂ = 0 の間は分位点 0（1 パケットでも落ちたら NACK）のまま使う
+（ロスがまだ無いなら、参照し直すための無事なフレームが十分あるので、元の RDC と同じ扱いで困らない）。
 estimate / excess は、推定に使ったパケットが 1 つも落ちていない（p̂ = 0）間は keep_i と同じ扱いにする（p̂ = 0 のままだと
 どちらも「1 パケットでも落ちたら NACK」になり、I フレームまで NACK して元の RDC の問題に戻るため）。
 また、estimate / excess は許容したずれの累積に上限が無い（許容すると決めたフレームは、どれだけ欠けていても許容する）。
@@ -50,7 +59,7 @@ import torch
 
 from .quantize import dequantize
 
-NACK_POLICIES = ("any", "keep_i", "count", "frame", "chain", "estimate", "excess", "damage")
+NACK_POLICIES = ("any", "keep_i", "count", "frame", "chain", "estimate", "excess", "damage", "quantile")
 #: ポリシーごとの threshold の既定値（threshold を使わないポリシーは None）
 DEFAULT_THRESHOLDS: dict[str, float | None] = {
     "any": None,
@@ -61,9 +70,12 @@ DEFAULT_THRESHOLDS: dict[str, float | None] = {
     "estimate": 0.5,
     "excess": 2.0,
     "damage": 0.01,
+    "quantile": 0.5,
 }
 #: p̂ を推定するポリシー（window を使う）
-ESTIMATING = ("estimate", "excess")
+ESTIMATING = ("estimate", "excess", "quantile")
+#: window を指定しないときの既定（quantile はクリップの先頭から累積で推定し続ける）
+DEFAULT_WINDOWS: dict[str, int | None] = {"estimate": 3, "excess": 3, "quantile": None}
 
 
 @dataclass
@@ -270,16 +282,53 @@ class Excess(_Estimating):
         return r.num_lost > k * p + self.threshold * math.sqrt(k * p * (1 - p))
 
 
-_CLASSES = {c.name: c for c in (AnyLoss, KeepIntra, LostCount, LostFraction, ChainLoss, Estimate, Excess, Damage)}
+def binomial_quantile(k: int, p: float, q: float) -> int:
+    """二項分布 Bin(k, p) の q 分位点（P(X ≤ m) ≥ q となる最小の m）。"""
+    if p <= 0:
+        return 0
+    if p >= 1:
+        return k
+    # k が大きいと (1 − p)^k が 0 に潰れるので、確率は対数で持つ
+    log_pmf = k * math.log1p(-p)  # log P(X = 0)
+    log_ratio = math.log(p) - math.log1p(-p)
+    cdf, m = math.exp(log_pmf), 0
+    while cdf < q - 1e-12 and m < k:
+        log_pmf += math.log((k - m) / (m + 1)) + log_ratio  # P(X = m + 1) = P(X = m) · (k − m)/(m + 1) · p/(1 − p)
+        m += 1
+        cdf += math.exp(log_pmf)
+    return m
 
 
-def build_nack_policy(name: str = "any", threshold: float | None = None, window: int | None = 3) -> NackPolicy:
-    """ポリシー名から NACK ポリシーを作る。threshold が None ならポリシーごとの既定値（:data:`DEFAULT_THRESHOLDS`）。"""
+class Quantile(_Estimating):
+    """落ちたパケット数が Bin(k, p̂) の q 分位点（q = threshold）を超えたら NACK。p̂ = 0 なら 1 パケットでも落ちたら NACK。"""
+
+    name = "quantile"
+
+    def decide(self, r: FrameReport) -> bool:
+        if self.warming_up(r):  # 推定に使える履歴が無い間は keep_i と同じ
+            return r.kind != "I" and r.num_lost > 0
+        return r.num_lost > binomial_quantile(r.num_packets, self.p_hat, self.threshold)
+
+
+_CLASSES = {c.name: c for c in (AnyLoss, KeepIntra, LostCount, LostFraction, ChainLoss, Estimate, Excess, Damage,
+                                Quantile)}
+
+
+def build_nack_policy(name: str = "any", threshold: float | None = None, window: int | None | str = "default") -> NackPolicy:
+    """ポリシー名から NACK ポリシーを作る。
+
+    threshold が None ならポリシーごとの既定値（:data:`DEFAULT_THRESHOLDS`）、window が "default" なら
+    ポリシーごとの既定値（:data:`DEFAULT_WINDOWS`）。
+    """
     if name not in _CLASSES:
         raise KeyError(f"未知の NACK ポリシーです: {name!r}（使えるもの: {NACK_POLICIES}）")
     if threshold is None:
         threshold = DEFAULT_THRESHOLDS[name]
+    if name == "quantile" and not 0 < threshold < 1:
+        raise ValueError(f"quantile の threshold（分位点 q）は 0 より大きく 1 より小さくしてください（{threshold}）")
     if name in ESTIMATING:
+        if window == "default":
+            window = DEFAULT_WINDOWS[name]
         if window is not None and window < 1:
             raise ValueError(f"window は 1 以上か None にしてください（{window}）")
         return _CLASSES[name](threshold, window)

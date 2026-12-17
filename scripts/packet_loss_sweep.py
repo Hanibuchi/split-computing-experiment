@@ -14,7 +14,8 @@ tail に渡す（例: D+DZ+R）。方式に streams: n を指定すると、P �
 NACK として返し（feedback_delay フレーム後に端末に届く）、端末はクラウド側で壊れていないフレームを参照して符号化する
 （例: RDC / RDC3）。フィードバックは壊れたフレームの番号だけなので、端末→クラウドの送信量は増えない。
 どのフレームを NACK するかは nack（NACK ポリシー。splitcomp.temporal.nack）で選べる: 既定の any は 1 パケットでも落ちたら NACK し、
-keep_i / count / frame / chain / estimate / excess / damage は少しのロスを許容する（例: RDC+KI / RDC+C5。configs/packet_loss_ucf101_nack.yaml）。
+keep_i / count / frame / chain / estimate / excess / damage / quantile は少しのロスを許容する（例: RDC+KI / RDC+C5 / RDC+Q50。
+configs/packet_loss_ucf101_nack.yaml）。
 rdc_fallback: ref にすると、参照できる無事なフレームが無いときに I フレームにせず通常の参照先を参照する（例: RDC+NI）。
 方式に fec: r を指定すると FEC（パケット単位の消失訂正, Reed-Solomon 相当）になる: 各フレームのデータ k パケットに
 パリティ m = ceil(r·k) パケットを付けて送り、落ちた数が m 以下ならクラウドでフレーム全体を復元する（例: D+DZ+FEC10 / D+DZ+FEC25）。
@@ -116,7 +117,7 @@ from splitcomp.config import (
     upgrade_legacy_rdc_row,
 )
 from splitcomp.data import build_dataset
-from splitcomp.temporal.nack import DEFAULT_THRESHOLDS
+from splitcomp.temporal.nack import DEFAULT_THRESHOLDS, DEFAULT_WINDOWS, ESTIMATING
 from splitcomp.metrics import ResultWriter, make_run_dir, save_run_info
 from splitcomp.temporal import (
     NACK_POLICIES,
@@ -683,6 +684,8 @@ def resume_config(run_dir: Path, overrides: list[str]) -> PacketLossConfig:
 
     条件が変わると前回分と結果が混ざるので、上書きはデバイス（devices.*）だけ許す。
     shuffle を入れる前の実行フォルダ（config.yaml に shuffle が無い）は、当時の動作どおり shuffle=false として読む。
+    NACK ポリシーを入れる前の実行フォルダ（方式に nack が無い）は、当時の動作どおり nack: any として読む
+    （TemporalSchemeConfig.nack の既定値を変えても、続きが別のポリシーで計算されないように）。
     """
     path = run_dir / "config.yaml"
     if not path.exists():
@@ -694,7 +697,13 @@ def resume_config(run_dir: Path, overrides: list[str]) -> PacketLossConfig:
     if "shuffle" not in saved:
         print(f"{path} に shuffle がないので（並べ替えを入れる前の実行）、shuffle=false で再開します")
         overrides = [*overrides, "shuffle=false"]
-    return load_config(PacketLossConfig, path, overrides)
+    cfg = load_config(PacketLossConfig, path, overrides)
+    saved_schemes = saved.get("schemes") or []
+    if len(saved_schemes) == len(cfg.schemes):
+        for raw, s in zip(saved_schemes, cfg.schemes):
+            if isinstance(raw, dict) and "nack" not in raw:
+                s.nack = "any"
+    return cfg
 
 
 def _read_jsonl(path: Path) -> list[dict]:
@@ -781,6 +790,65 @@ def load_checkpoint(run_dir: Path, target, num_clips: int, gop: int) -> tuple[in
     return state["next_clip"], state["shape"], accs
 
 
+def validate_schemes(cfg: PacketLossConfig) -> None:
+    """方式の設定を確かめる。おかしければ SystemExit。"""
+    dup = sorted({s.name for s in cfg.schemes if [t.name for t in cfg.schemes].count(s.name) > 1})
+    if dup:  # 集計のキーが方式名なので、同じ名前があると結果が混ざる（旧名 RPS / PRS の読み替えで重なった場合も含む）
+        raise SystemExit(f"方式名が重複しています: {dup}")
+    for s in cfg.schemes:
+        if s.rdc and (s.scheme == "fd" or s.feedback_delay < 1):
+            raise SystemExit(f"方式 {s.name}: rdc は fd 以外で、feedback_delay は 1 以上にしてください")
+        if s.nack not in NACK_POLICIES:
+            raise SystemExit(f"方式 {s.name}: 未知の nack です: {s.nack!r}（使えるもの: {NACK_POLICIES}）")
+        if s.rdc_fallback not in ("intra", "ref"):
+            raise SystemExit(f"方式 {s.name}: rdc_fallback は intra / ref のどちらかにしてください: {s.rdc_fallback!r}")
+        # nack_window: 3 は以前の既定値で、以前の実行フォルダの config.yaml には全方式に入っている（--resume で読めるよう許す）
+        window_set = s.nack_window not in ("default", 3)
+        if not s.rdc and (s.nack != "any" or s.nack_threshold is not None or s.rdc_fallback != "intra" or window_set):
+            raise SystemExit(f"方式 {s.name}: nack / nack_threshold / nack_window / rdc_fallback は rdc: true の方式でだけ指定できます")
+        if s.nack_window not in (None, "default") and (not isinstance(s.nack_window, int) or s.nack_window < 1):
+            raise SystemExit(f"方式 {s.name}: nack_window は 1 以上の整数か null にしてください: {s.nack_window}")
+        if window_set and s.nack not in ESTIMATING:
+            raise SystemExit(f"方式 {s.name}: nack_window は {'/'.join(ESTIMATING)} でだけ指定できます（nack: {s.nack}）")
+        if s.nack_threshold is not None:
+            if DEFAULT_THRESHOLDS.get(s.nack) is None:
+                raise SystemExit(f"方式 {s.name}: nack: {s.nack} は nack_threshold を使いません")
+            if not isinstance(s.nack_threshold, (int, float)) or s.nack_threshold < 0:
+                raise SystemExit(f"方式 {s.name}: nack_threshold は 0 以上の数にしてください: {s.nack_threshold!r}")
+            if s.nack == "quantile" and not 0 < s.nack_threshold < 1:
+                raise SystemExit(f"方式 {s.name}: quantile の nack_threshold（分位点 q）は 0 より大きく 1 より小さくしてください: "
+                                 f"{s.nack_threshold}")
+        if s.rdc and s.nack == "damage" and (cfg.concealment != "hold" or s.restorer):
+            raise SystemExit(f"方式 {s.name}: nack: damage は concealment: hold で、restorer なしの方式でだけ使えます（誤差の推定の前提）")
+        if s.fec < 0:
+            raise SystemExit(f"方式 {s.name}: fec（パリティの比率）は 0 以上にしてください: {s.fec}")
+        if s.arq < -1:
+            raise SystemExit(f"方式 {s.name}: arq（再送の最大回数）は 0 以上か、無制限の -1 にしてください: {s.arq}")
+        if s.arq and (s.fec or s.rdc):
+            # rdc と併用すると、nacks_per_frame に再送の要求と RDC の NACK が混ざるので禁止する
+            raise SystemExit(f"方式 {s.name}: arq は fec / rdc と併用できません")
+        if s.arq < 0 and any(l.p >= 1 for l in cfg.losses):
+            raise SystemExit(f"方式 {s.name}: 損失率 1 の条件があると、arq: -1（全て届くまで再送）が終わりません")
+        if s.qp is not None and s.codec is None:
+            raise SystemExit(f"方式 {s.name}: qp は codec を使う方式でだけ指定できます")
+        if s.gop is not None and s.gop < 1:
+            raise SystemExit(f"方式 {s.name}: gop は 1 以上にしてください: {s.gop}")
+        if s.codec is not None:
+            if s.codec != "h264":
+                raise SystemExit(f"方式 {s.name}: codec は h264 だけ使えます: {s.codec!r}")
+            if not isinstance(s.qp, list) or not s.qp:
+                raise SystemExit(f"方式 {s.name}: codec を使う方式には qp の一覧（例: [22, 27, 32, 37, 42]）が必要です")
+            if any(not isinstance(q, int) or not 0 <= q <= 51 for q in s.qp):
+                raise SystemExit(f"方式 {s.name}: qp は 0〜51 の整数にしてください: {s.qp}")
+            if s.rdc or s.restorer or s.streams != 1:
+                raise SystemExit(f"方式 {s.name}: codec を使う方式では rdc / restorer / streams は使えません")
+        if s.restorer and not Path(s.restorer).exists():
+            raise SystemExit(
+                f"方式 {s.name} のロス補修 net {s.restorer} がありません。先に scripts/train_restorer.py で学習するか、"
+                f"設定の schemes からこの方式を外してください"
+            )
+
+
 def main() -> None:
     def extra(p):
         p.add_argument("--target", action="append", metavar="NAME", help="実行する target（モデル名・モデル名/分割点・番号）。複数回指定可。省略時は全て")
@@ -830,54 +898,7 @@ def main() -> None:
             args.overrides = [o for o in args.overrides if o.startswith("devices.")]
             cfg = resume_config(args.resume, args.overrides)
             group_run_dir = None
-    dup = sorted({s.name for s in cfg.schemes if [t.name for t in cfg.schemes].count(s.name) > 1})
-    if dup:  # 集計のキーが方式名なので、同じ名前があると結果が混ざる（旧名 RPS / PRS の読み替えで重なった場合も含む）
-        raise SystemExit(f"方式名が重複しています: {dup}")
-    for s in cfg.schemes:
-        if s.rdc and (s.scheme == "fd" or s.feedback_delay < 1):
-            raise SystemExit(f"方式 {s.name}: rdc は fd 以外で、feedback_delay は 1 以上にしてください")
-        if s.nack not in NACK_POLICIES:
-            raise SystemExit(f"方式 {s.name}: 未知の nack です: {s.nack!r}（使えるもの: {NACK_POLICIES}）")
-        if s.rdc_fallback not in ("intra", "ref"):
-            raise SystemExit(f"方式 {s.name}: rdc_fallback は intra / ref のどちらかにしてください: {s.rdc_fallback!r}")
-        if not s.rdc and (s.nack != "any" or s.nack_threshold is not None or s.rdc_fallback != "intra" or s.nack_window != 3):
-            raise SystemExit(f"方式 {s.name}: nack / nack_threshold / nack_window / rdc_fallback は rdc: true の方式でだけ指定できます")
-        if s.nack_window is not None and (not isinstance(s.nack_window, int) or s.nack_window < 1):
-            raise SystemExit(f"方式 {s.name}: nack_window は 1 以上の整数か null にしてください: {s.nack_window}")
-        if s.nack_threshold is not None:
-            if DEFAULT_THRESHOLDS.get(s.nack) is None:
-                raise SystemExit(f"方式 {s.name}: nack: {s.nack} は nack_threshold を使いません")
-            if not isinstance(s.nack_threshold, (int, float)) or s.nack_threshold < 0:
-                raise SystemExit(f"方式 {s.name}: nack_threshold は 0 以上の数にしてください: {s.nack_threshold!r}")
-        if s.rdc and s.nack == "damage" and (cfg.concealment != "hold" or s.restorer):
-            raise SystemExit(f"方式 {s.name}: nack: damage は concealment: hold で、restorer なしの方式でだけ使えます（誤差の推定の前提）")
-        if s.fec < 0:
-            raise SystemExit(f"方式 {s.name}: fec（パリティの比率）は 0 以上にしてください: {s.fec}")
-        if s.arq < -1:
-            raise SystemExit(f"方式 {s.name}: arq（再送の最大回数）は 0 以上か、無制限の -1 にしてください: {s.arq}")
-        if s.arq and (s.fec or s.rdc):
-            # rdc と併用すると、nacks_per_frame に再送の要求と RDC の NACK が混ざるので禁止する
-            raise SystemExit(f"方式 {s.name}: arq は fec / rdc と併用できません")
-        if s.arq < 0 and any(l.p >= 1 for l in cfg.losses):
-            raise SystemExit(f"方式 {s.name}: 損失率 1 の条件があると、arq: -1（全て届くまで再送）が終わりません")
-        if s.qp is not None and s.codec is None:
-            raise SystemExit(f"方式 {s.name}: qp は codec を使う方式でだけ指定できます")
-        if s.gop is not None and s.gop < 1:
-            raise SystemExit(f"方式 {s.name}: gop は 1 以上にしてください: {s.gop}")
-        if s.codec is not None:
-            if s.codec != "h264":
-                raise SystemExit(f"方式 {s.name}: codec は h264 だけ使えます: {s.codec!r}")
-            if not isinstance(s.qp, list) or not s.qp:
-                raise SystemExit(f"方式 {s.name}: codec を使う方式には qp の一覧（例: [22, 27, 32, 37, 42]）が必要です")
-            if any(not isinstance(q, int) or not 0 <= q <= 51 for q in s.qp):
-                raise SystemExit(f"方式 {s.name}: qp は 0〜51 の整数にしてください: {s.qp}")
-            if s.rdc or s.restorer or s.streams != 1:
-                raise SystemExit(f"方式 {s.name}: codec を使う方式では rdc / restorer / streams は使えません")
-        if s.restorer and not Path(s.restorer).exists():
-            raise SystemExit(
-                f"方式 {s.name} のロス補修 net {s.restorer} がありません。先に scripts/train_restorer.py で学習するか、"
-                f"設定の schemes からこの方式を外してください"
-            )
+    validate_schemes(cfg)
     set_seed(cfg.seed)
     threads = limit_cpu_threads()
     print(f"CPU スレッド数: {threads}")
@@ -1064,7 +1085,9 @@ def _summarize(cfg: PacketLossConfig, target, shape, accs) -> tuple[list[dict], 
                 "nack": sc.nack if sc.rdc else None,  # RDC の NACK ポリシー（any = 1 パケットでも落ちたら NACK）
                 # NACK ポリシーのしきい値（設定で省いたときはポリシーの既定値。しきい値を使わないポリシーは空欄）
                 "nack_threshold": (sc.nack_threshold if sc.nack_threshold is not None else DEFAULT_THRESHOLDS.get(sc.nack)) if sc.rdc else None,
-                "nack_window": sc.nack_window if sc.rdc and sc.nack in ("estimate", "excess") else None,  # 損失率を推定するフレーム数
+                # 損失率を推定するフレーム数（空欄は推定しないポリシーか、全フレームで推定し続ける）
+                "nack_window": ((DEFAULT_WINDOWS[sc.nack] if sc.nack_window == "default" else sc.nack_window)
+                                if sc.rdc and sc.nack in ESTIMATING else None),
                 "rdc_fallback": sc.rdc_fallback if sc.rdc else None,  # 参照先が無いとき: intra（I にする）/ ref（壊れた参照のまま P）
                 "fec_rate": sc.fec,  # FEC のパリティの比率 r（0 = FEC なし）
                 "arq": sc.arq,  # ARQ の再送の最大回数（0 = なし、-1 = 無制限）

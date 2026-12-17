@@ -136,7 +136,44 @@ Shiba et al., "Delta Coding With Dead-Zone Quantization for Bandwidth-Efficient 
 Video Streams"（IEEE Access 2026）の方式を、パケットロスのある通信路で評価します。
 同論文では、パケットロスは今後の課題とされています（§VII-E-5）。
 
-### メイン実験の設定方針（`configs/packet_loss_ucf101.yaml`）
+### 卒論のメイン実験（`configs/packet_loss_ucf101_thesis.yaml`）
+
+卒論で扱う方式と条件は、この設定に入れたものだけです。ここに無い方式は卒論では触れません。
+下の `configs/packet_loss_ucf101.yaml`（これまでのメイン実験）を base にして、schemes と losses だけを置き換えています。
+12 条件・ビット数 2/4/6/8・GoP 30・クリップ 30 本・シード 3 つなどは同じです。
+
+- **方式（8）**:
+  - 論文の F+Sym / D+Sym / D+DZ（D+DZ が BD 値の基準）
+  - 提案手法の RDC
+  - FEC（D+DZ+FEC10 / FEC25）
+  - GoP 短縮（D+DZ+G10 / G5）
+
+  RDC の NACK を返す条件は `nack` の既定値で決まります。NACK ポリシーの比較で一番良かったものを既定にすれば、
+  この設定のままそれになります。
+- **入れない方式**:
+  - ARQ: 再送を待てるなら TCP で送ればよく、遅延を扱わないこの実験では比較として不適切
+  - H264
+  - 多系列（+S2 / +S5）
+  - +QA
+  - RDC の派生（RDC3・NACK ポリシーの各方式）
+- **損失（16）**: ロスなしに加え、Bernoulli と Gilbert-Elliott を p = 0.02 / 0.05 / 0.1 で並べます。
+  Gilbert-Elliott は平均バースト長 L = 2 / 4 / 8 / 16 パケットの 4 通りです。
+  - L を 1 つの値に決める根拠に頼らないよう、L を振って結論が L によらないかを見ます（感度分析）。
+  - p = 0.01 は差が出にくく、p = 0.2 は BD-rate が計算できない条件が多いので入れていません。
+- **実行時間**: 時間のほとんどは RDC が占めます。RDC は損失条件ごとに符号化し直し、ほかの方式は 1 回の符号化で済むためです。
+  RDC は 1 方式 × 4 ビット数 × 15 条件 = 60 で、これまでのメイン実験（RDC・RDC3 × 4 × 10 = 80）より小さくなります。
+- **結果の見方**: `packet_loss_plot.py` は、GE を L ごとに別の系列として扱います。
+  - 表: `summary.md` の BD の表と一致率の表は L ごとに分かれます。
+  - 一致率の図: `agreement_vs_loss_gilbert_elliott_L4.png` のように L ごとに 1 枚です。
+  - バースト長の比較: L が 2 つ以上ある結果では、次の 2 つも出ます。
+    - `figures/burst_length.png`: 横軸 = バースト長（左端は Bernoulli）、行 = BD-rate / BD-accuracy の条件平均、列 = 損失率
+    - `summary.md` の「バースト長ごとの BD-rate / BD-accuracy」の表
+
+```bash
+CONFIG=configs/packet_loss_ucf101_thesis.yaml sbatch --array=0-11 scripts/slurm/packet_loss.sbatch
+```
+
+### これまでのメイン実験の設定方針（`configs/packet_loss_ucf101.yaml`）
 
 - **論文と同じにする項目**: モデルと分割点（Table 3 の 12 条件: EfficientNetV2-S の S3/S4/S6、ResNet-50 の L1/L2/L3、VGG16 の 9/16/23、MobileNetV2 の S4/S14/S17。
   Fig.5 の代表 4 条件 S4/L2/16/S14 を含む。形状が Table 3 と一致することは確認済み）、
@@ -419,17 +456,20 @@ python scripts/packet_loss_plot.py runs/packet_loss_ucf101_merged
   （例: VGG-16 のロスなしでは F+Sym の一致率の最高値が D+DZ の最低値より低いので、BD-rate は出ず BD-accuracy だけ出る）
 - RDC・ARQ はロスなしでは D+DZ と同じ送信になるので、ロスなしの行は 0 になる
 
-結果は `figures/summary.md` の「D+DZ を基準にした BD-rate / BD-accuracy」の節（損失モデルごとの表。末尾に、計算できた条件だけの単純平均の行と、その件数「計算できた数/条件数」の行）と、
-`figures/bd_vs_D+DZ.csv`（列: `model, loss, loss_model, loss_p, scheme, num_points, bd_rate, bd_accuracy`）に出る。
+結果は `figures/summary.md` の「D+DZ を基準にした BD-rate / BD-accuracy」の節（損失の系列ごとの表。GE はバースト長ごと。末尾に、計算できた条件だけの単純平均の行と、その件数「計算できた数/条件数」の行）と、
+`figures/bd_vs_D+DZ.csv`（列: `model, loss, loss_model, loss_p, burst_len, loss_family, scheme, num_points, bd_rate, bd_accuracy`）に出る。
+`loss_family` は損失の系列（`bernoulli` / `gilbert_elliott(L=4)` のように GE はバースト長ごと / `frame`）で、表と図はこの系列ごとに分ける。
 `num_points` は比べた方式の点の数（BD-rate で頭打ちの点を除く前）。ロスなしの行の `loss_model` は設定どおり（通常 `bernoulli`）。
 損失率の高いところでは平均に使えた条件が少ないことがあるので、「件数」の行も合わせて見ること。
 
 ```python
 import pandas as pd
 df = pd.read_csv("runs/<実行ディレクトリ>/results.csv")
-# 損失モデルごとに分ける（混ぜると、同じ loss_p の Bernoulli と GE の行が平均されてしまう）。loss_p = 0 の行は基準として入れる
-for m in ["bernoulli", "gilbert_elliott"]:
-    sub = df[(df.loss_model == m) | (df.loss_p == 0)]
+# 損失モデル（GE はバースト長も）ごとに分ける（混ぜると、同じ loss_p の Bernoulli と GE、L の違う GE の行が平均されてしまう）。
+# loss_p = 0 の行は基準として入れる
+df["family"] = df.loss_model + df.burst_len.map(lambda b: "" if pd.isna(b) else f"(L={b:g})")
+for m in sorted(df.loc[df.loss_p > 0, "family"].unique()):
+    sub = df[(df.family == m) | (df.loss_p == 0)]
     print(f"\n== {m}")
     print(sub.pivot_table(index=["model", "bits", "loss_p"], columns="scheme", values="agreement").round(3))
 ```
@@ -585,9 +625,25 @@ NACK しなかったロスは concealment（hold）で補ったまま、端末�
 | RDC+E | `nack: estimate`, `nack_threshold: 0.5`, `nack_window: 3` | 最初の 3 フレームでパケット損失率 p̂ を推定（その間は keep_i と同じ）。以降は、無傷で届く確率 (1 − p̂)^k が 0.5 未満なら許容（NACK しても無傷のフレームはほとんど得られない）、0.5 以上なら 1 パケットでも落ちたら |
 | RDC+EB | `nack: excess`, `nack_threshold: 2`, `nack_window: 3` | 同じく p̂ を推定し、落ちたパケット数が k·p̂ + 2·√(k·p̂(1 − p̂)) を超えたら（バーストなど想定より多いロスだけ） |
 | RDC+M1 | `nack: damage`, `nack_threshold: 0.01` | 届いた値から推定した特徴の相対誤差を参照の連鎖に沿って足し、1% を超えたら（欠けた量ではなく影響で判断） |
+| RDC+Q30 / Q50 / Q70 | `nack: quantile`, `nack_threshold: 0.3 / 0.5 / 0.7` | それまでの全パケットから損失率 p̂ を推定し続け、落ちたパケット数が二項分布 Bin(k, p̂) の q 分位点を超えたら（しきい値がロス率に追従する） |
 
 - k はそのフレームのデータパケット数です。クラウドはシーケンス番号から、落ちたパケットの数と割合を知っている前提です。
-- `nack_window: null` にすると、最初のフレーム以降の全フレームで p̂ を推定し続けます。
+- `nack_window` は p̂ を推定するフレーム数です。省くとポリシーの既定になります（estimate / excess は 3、quantile は `null`）。
+  `null` にすると、最初のフレーム以降の全フレームで p̂ を推定し続けます。
+- RDC+Q（quantile）は、frame の固定しきい値（5% など）の弱点を補うための方式です。固定しきい値は、最適な値がロス率に依存します。
+  ロス率がとても低いと 5% を超えるフレームが無く D+DZ と同じに、とても高いとほぼ全フレームが超えて元の RDC と同じになります。
+  quantile は次のように動きます。
+  - ロス率が低い（k·p̂ ≪ 1）と、分位点が 0 になり、1 パケットでも落ちたら NACK します（元の RDC。参照し直す無事なフレームが十分ある）。
+  - ロス率が高いと、そのロス率で普通に起きる程度のロスは許容し、普通より多く落ちたフレームだけを NACK します。
+  - q は「どこまでを普通とみなすか」の割合で、ロス率によりません。落ちた数が本当に二項分布に従うなら、
+    NACK されるフレームは高々 1 − q の割合です（離散分布なので、ロス率が低いとずっと少なくなります）。
+  - 最初のフレームだけは I フレームを許容します。
+    p̂ = 0 の間は分位点 0 のまま使います（keep_i には戻しません）。
+  - 結果を読むときの注意: p̂ はクリップ（30 フレーム）ごとに推定し直します。低ロスでパケット数の少ない条件では
+    p̂ = 0 の時間が長く、元の RDC とほぼ同じになります。バーストロス（GE）では二項分布の仮定が崩れるので、分位点が低めに出て
+    NACK が多くなりやすくなります。
+- 「元の RDC」の行（各設定の `RDC` / `RDC3`）は `nack: any` を明示しています。卒論の設定の `RDC` だけは `nack` を書かず、
+  既定値に任せます。`nack` の無い古い実行フォルダを `--resume` すると、当時の動作どおり `any` として読みます。
 - RDC+E / EB は、推定した p̂ が 0（推定に使ったパケットが 1 つも落ちていない）の間は RDC+KI と同じに動きます。
   また、許容すると決めたフレームはどれだけ欠けていても許容するので、許容したずれの累積に上限がありません（chain / damage との違い）。
 - RDC+M1 の誤差の推定は、欠けた要素を参照先・直前の f̂ で補う `concealment: hold` が前提です。hold 以外や restorer とは組み合わせられません。
@@ -607,12 +663,16 @@ NACK しなかったロスは concealment（hold）で補ったまま、端末�
   RDC・D+DZ と比べる絞り込みです。実行時間を抑えるため、ビット数は 2 / 4 / 8、損失は 5 条件にしています。
   `runs/packet_loss_ucf101_nack_20898` の結果で RDC+F5 が最良で、RN-L1・p=0.1 では F5 でも 82% のフレームを
   I フレームで送っていたことから作りました。
+- `packet_loss_ucf101_nack_adaptive.yaml`: ロス率に追従する RDC+Q30 / Q50 / Q70 を、固定しきい値の RDC+F5・元の RDC・D+DZ と
+  比べます。最適な q がロス率によらず 1 つに決まるかを確かめるのが目的です。固定しきい値が効かなくなる低ロス
+  （Bernoulli 0.002 / 0.01）も入れています。ビット数は 2 / 4 / 8 です。
 
 ```bash
 python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_nack.yaml
 # Slurm（target が 4 つ）。図と表は、全条件が終わるとまとめ用のジョブが自動で作る
 CONFIG=configs/packet_loss_ucf101_nack.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch
 CONFIG=configs/packet_loss_ucf101_nack_tune.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch   # 絞り込み
+CONFIG=configs/packet_loss_ucf101_nack_adaptive.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch   # RDC+Q
 ```
 
 Slurm を使わずに直接実行したときだけ、`python scripts/packet_loss_plot.py runs/<実行フォルダ>` を手で実行します。
