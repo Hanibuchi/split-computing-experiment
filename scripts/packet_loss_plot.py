@@ -9,12 +9,12 @@
     rate_vs_agreement.png               送信量（パケットごとにエントロピー符号化した実際の送信量）と一致率
     loss_rate_check.png                 指定した損失率と実際のパケット損失率
     clamp_rate.png                      ロスなしで、P フレームのインデックスが範囲の端に飽和した割合（列 clamp_rate がある結果のみ）
-    bd_vs_D+DZ.csv                      D+DZ を基準にした BD-rate [%] / BD-accuracy [pt]（条件 × 損失条件 × 方式）
+    bd_vs_D+DZ.csv                      D+DZ を基準にした BD-rate [%] / BD-agreement [pt]（条件 × 損失条件 × 方式）
     burst_length.png                    Gilbert のバースト長が 2 つ以上あるとき: 横軸 = バースト長（左端は Bernoulli）の BD 値
-    summary.md                          ロスなしの表、損失の系列ごとの表、DPCM が FD を下回る損失率、BD-rate / BD-accuracy の表、
-                                        バースト長ごとの BD-rate / BD-accuracy の表
+    summary.md                          ロスなしの表、損失の系列ごとの表、DPCM が FD を下回る損失率、BD-rate / BD-agreement の表、
+                                        バースト長ごとの BD-rate / BD-agreement の表
     rdc_policies.md / rdc_policies.png  RDC の方式が 2 つ以上あるとき: NACK ポリシーなどの比較（BD の総合表・RDC 基準の表・
-                                        --bits での詳細）と、D+DZ・RDC 系だけの rate–accuracy 図
+                                        --bits での詳細）と、D+DZ・RDC 系だけの rate–agreement 図
 
 図と表は「条件」（モデルと分割点の組）ごとに分ける。論文の 12 条件は略称（Eff-S4, RN-L2, VGG-16, MN-S14 など）で表し、
 論文 Table 3 の順に並べる（表の model 列も、この略称になる）。
@@ -488,11 +488,11 @@ def plot_loss_rate_check(df: pd.DataFrame, out_dir: Path) -> None:
     save(fig, out_dir / "loss_rate_check.png")
 
 
-# ---------------------------------------------------------------- BD-rate / BD-accuracy（Bjøntegaard Delta）
+# ---------------------------------------------------------------- BD-rate / BD-agreement（Bjøntegaard Delta）
 #
-# 方式ごとの rate–accuracy 曲線（点 = ビット数、H264 は QP）の差を 1 つの数値にまとめる。基準は ANCHOR（D+DZ）。
-#   BD-rate [%]     : 同じ一致率を得るのに要る送信量が、基準より平均で何 % 増えるか（負 = 少なくて済む）
-#   BD-accuracy [pt]: 同じ送信量での一致率が、基準より平均で何ポイント高いか（正 = 良い）
+# 方式ごとの rate–agreement 曲線（点 = ビット数、H264 は QP）の差を 1 つの数値にまとめる。基準は ANCHOR（D+DZ）。
+#   BD-rate [%]      : 同じ一致率を得るのに要る送信量が、基準より平均で何 % 増えるか（負 = 少なくて済む）
+#   BD-agreement [pt]: 同じ送信量での一致率が、基準より平均で何ポイント高いか（正 = 良い）
 # 補間は区分 3 次エルミート補間（PCHIP。JVET CTC の新しい BD 計算と同じ考え方）。3 次多項式の当てはめ（元の Bjøntegaard）と
 # 違い、点が 2〜3 個でも使え、点の間で波打たない。scipy に依存しないよう numpy で書く。
 
@@ -574,7 +574,7 @@ def _efficient(rate, acc) -> tuple[np.ndarray, np.ndarray]:
     """送信量の昇順に並べ、それより少ない送信量の点より一致率が上がらない点（Pareto で劣る点）を除く。
 
     ビット数を上げても一致率が頭打ち（6 bit と 8 bit で同じ、ノイズでわずかに下がるなど）になると、一致率を横軸にした
-    BD-rate の補間ができない。余分に送っても得のない点は rate–accuracy の比較に効かないので、除いてから補間する。
+    BD-rate の補間ができない。余分に送っても得のない点は rate–agreement の比較に効かないので、除いてから補間する。
     """
     rate, acc = np.asarray(rate, dtype=float), np.asarray(acc, dtype=float)
     ok = np.isfinite(rate) & np.isfinite(acc)
@@ -596,16 +596,16 @@ def bd_rate(rate1, acc1, rate2, acc2) -> float:
     return float((np.exp(d) - 1) * 100) if np.isfinite(d) else np.nan
 
 
-def bd_accuracy(rate1, acc1, rate2, acc2) -> float:
-    """曲線 2 の曲線 1（基準）に対する BD-accuracy [pt]（一致率 × 100 の差）。送信量（対数）が重なる区間で平均する。"""
+def bd_agreement(rate1, acc1, rate2, acc2) -> float:
+    """曲線 2 の曲線 1（基準）に対する BD-agreement [pt]（一致率 × 100 の差）。送信量（対数）が重なる区間で平均する。"""
     d = _mean_diff(np.log(np.asarray(rate1, dtype=float)), acc1, np.log(np.asarray(rate2, dtype=float)), acc2)
     return d * 100 if np.isfinite(d) else np.nan
 
 
 def bd_table(df: pd.DataFrame, anchor: str = ANCHOR) -> pd.DataFrame:
-    """(条件, 損失条件, 方式) ごとに、同じ条件・損失条件の anchor に対する BD-rate / BD-accuracy を求める。
+    """(条件, 損失条件, 方式) ごとに、同じ条件・損失条件の anchor に対する BD-rate / BD-agreement を求める。
 
-    列: model, loss, loss_model, loss_p, burst_len, loss_family, scheme, num_points, bd_rate, bd_accuracy。
+    列: model, loss, loss_model, loss_p, burst_len, loss_family, scheme, num_points, bd_rate, bd_agreement。
     anchor が結果に無ければ空。
     """
     if anchor not in set(df.scheme):
@@ -622,7 +622,7 @@ def bd_table(df: pd.DataFrame, anchor: str = ANCHOR) -> pd.DataFrame:
                 continue
             args = (base.rate_kb_per_frame, base.agreement, c.rate_kb_per_frame, c.agreement)
             rows.append({"model": model, "loss": loss, "loss_model": g.loss_model.iloc[0], "loss_p": g.loss_p.iloc[0],
-                         "burst_len": g.burst_len.iloc[0], "loss_family": g.loss_family.iloc[0], "scheme": s, "num_points": len(c), "bd_rate": bd_rate(*args), "bd_accuracy": bd_accuracy(*args)})
+                         "burst_len": g.burst_len.iloc[0], "loss_family": g.loss_family.iloc[0], "scheme": s, "num_points": len(c), "bd_rate": bd_rate(*args), "bd_agreement": bd_agreement(*args)})
     t = pd.DataFrame(rows)
     if not t.empty:
         t["model"] = pd.Categorical(t["model"], categories=df["model"].cat.categories, ordered=True)
@@ -647,7 +647,7 @@ def md_table(t: pd.DataFrame, digits: int = 3) -> str:
 
 
 def bd_sections(bd: pd.DataFrame) -> list[str]:
-    """summary.md の BD-rate / BD-accuracy の節。損失の系列ごとに 1 表（行 = 条件 × 損失率、列 = 方式）、末尾に条件平均。"""
+    """summary.md の BD-rate / BD-agreement の節。損失の系列ごとに 1 表（行 = 条件 × 損失率、列 = 方式）、末尾に条件平均。"""
     if bd.empty:
         return []
     bd = with_loss_family(bd)
@@ -655,7 +655,7 @@ def bd_sections(bd: pd.DataFrame) -> list[str]:
     parts = []
     for value, title, unit, note in [
         ("bd_rate", "BD-rate", "%", "同じ一致率を得るのに要る送信量の、D+DZ に対する平均の増減。負なら D+DZ より少ない送信量で済む。"),
-        ("bd_accuracy", "BD-accuracy", "pt", "同じ送信量での一致率の、D+DZ に対する平均の差（パーセントポイント）。正なら D+DZ より良い。"),
+        ("bd_agreement", "BD-agreement", "pt", "同じ送信量での一致率の、D+DZ に対する平均の差（パーセントポイント）。正なら D+DZ より良い。"),
     ]:
         parts += [f"## {ANCHOR} を基準にした {title} [{unit}]", "", note,
                   "補間は PCHIP（区分 3 次エルミート）。2 曲線の範囲が重なる区間だけで平均する。"
@@ -754,7 +754,7 @@ def bd_overview(bd: pd.DataFrame, cols: list[str], losses: list[str], value: str
     """行 = 損失条件、列 = 方式で、条件平均の BD 値（件数付き）を並べた Markdown の表。各行で最も良い値を太字にする。
 
     最後に「ロスあり全体」（ロスありの全ての (条件, 損失条件) の平均）の行を付ける。
-    BD-rate は小さいほど、BD-accuracy は大きいほど良い。
+    BD-rate は小さいほど、BD-agreement は大きいほど良い。
     """
     better = min if value == "bd_rate" else max
     rows = [(loss, bd[bd.loss == loss]) for loss in losses] + ([("ロスあり全体", bd[bd.loss_p > 0])] if overall else [])
@@ -789,7 +789,7 @@ def write_rdc_policies(df: pd.DataFrame, path: Path, bits: int) -> bool:
              "NACK ポリシーの定義は `src/splitcomp/temporal/nack.py`、"
              "設定は `configs/packet_loss_ucf101_nack.yaml`（RDC 系）・`configs/packet_loss_ucf101_sdc.yaml`（SDC）を参照。", "",
              "BD 値は条件（モデルと分割点）ごとに求めて平均したもの。括弧は（計算できた条件の数/条件の数）。"
-             "各行で最も良い値を太字にする（BD-rate は小さいほど、BD-accuracy は大きいほど良い）。"
+             "各行で最も良い値を太字にする（BD-rate は小さいほど、BD-agreement は大きいほど良い）。"
              "BD-rate は計算できた条件が少ない行（損失率が高いとき）では偏るので、件数も見ること。", ""]
     for anchor in ["D+DZ", "RDC"]:
         if anchor not in set(df.scheme):
@@ -801,8 +801,8 @@ def write_rdc_policies(df: pd.DataFrame, path: Path, bits: int) -> bool:
         what = "NACK なしの DPCM" if anchor == "D+DZ" else "元の RDC（1 パケットでも落ちたら NACK）"
         parts += [f"## {anchor}（{what}）を基準にした BD-rate [%]（負 = 少ない送信量で同じ一致率）", "",
                   bd_overview(bd, cols, losses, "bd_rate"), "",
-                  f"## {anchor} を基準にした BD-accuracy [pt]（正 = 同じ送信量で一致率が高い）", "",
-                  bd_overview(bd, cols, losses, "bd_accuracy"), ""]
+                  f"## {anchor} を基準にした BD-agreement [pt]（正 = 同じ送信量で一致率が高い）", "",
+                  bd_overview(bd, cols, losses, "bd_agreement"), ""]
     sub = df[df.bits == bits]
     if not sub.empty:
         cols = [s for s in ["D+DZ", *rdcs] if s in set(sub.scheme)]
@@ -824,7 +824,7 @@ def write_rdc_policies(df: pd.DataFrame, path: Path, bits: int) -> bool:
 
 
 def plot_rdc_policies(df: pd.DataFrame, out_dir: Path) -> None:
-    """D+DZ・RDC・NACK ポリシーだけの rate–accuracy 図（行 = 代表の損失条件、列 = 条件）。"""
+    """D+DZ・RDC・NACK ポリシーだけの rate–agreement 図（行 = 代表の損失条件、列 = 条件）。"""
     rdcs = rdc_schemes(df)
     if len(rdcs) < 2:
         return
@@ -880,24 +880,24 @@ def burst_axis(df: pd.DataFrame) -> pd.Series:
 
 
 def burst_sections(bd: pd.DataFrame) -> list[str]:
-    """summary.md の「バースト長ごとの BD-rate / BD-accuracy」の節（行 = 損失条件、列 = 方式、条件平均）。"""
+    """summary.md の「バースト長ごとの BD-rate / BD-agreement」の節（行 = 損失条件、列 = 方式、条件平均）。"""
     losses = burst_losses(bd)
     if not losses:
         return []
     cols = [s for s in SCHEMES if s in set(bd.scheme)]
-    return [f"## バースト長ごとの BD-rate / BD-accuracy（{ANCHOR} を基準、条件平均）", "",
+    return [f"## バースト長ごとの BD-rate / BD-agreement（{ANCHOR} を基準、条件平均）", "",
             "同じ損失率で、Bernoulli（独立なロス）と単純 Gilbert の平均バースト長 L を並べる。"
             "括弧は（計算できた条件の数/条件の数）。各行で最も良い値を太字にする。"
             "図は burst_length.png（同じ平均）。平均は計算できた条件だけで取るので、件数が行によって違うときは、"
             "平均した条件の組が違うことに注意（BD-rate は損失率が高いと件数が減りやすい）。", "",
             "### BD-rate [%]（負 = 少ない送信量で同じ一致率）", "",
             bd_overview(bd, cols, losses, "bd_rate", overall=False), "",
-            "### BD-accuracy [pt]（正 = 同じ送信量で一致率が高い）", "",
-            bd_overview(bd, cols, losses, "bd_accuracy", overall=False), ""]
+            "### BD-agreement [pt]（正 = 同じ送信量で一致率が高い）", "",
+            bd_overview(bd, cols, losses, "bd_agreement", overall=False), ""]
 
 
 def plot_burst_length(bd: pd.DataFrame, out_dir: Path) -> None:
-    """横軸 = バースト長（左端は Bernoulli）、行 = BD-rate / BD-accuracy（条件平均）、列 = 損失率、線 = 方式。"""
+    """横軸 = バースト長（左端は Bernoulli）、行 = BD-rate / BD-agreement（条件平均）、列 = 損失率、線 = 方式。"""
     losses = burst_losses(bd)
     if not losses:
         return
@@ -909,7 +909,7 @@ def plot_burst_length(bd: pd.DataFrame, out_dir: Path) -> None:
     fig, axes = plt.subplots(2, len(ps), figsize=(3.2 * len(ps), 5.2), sharex=True, sharey="row", squeeze=False)
     for j, p in enumerate(ps):
         for i, (value, ylabel) in enumerate([("bd_rate", f"BD-rate vs. {ANCHOR} [%]"),
-                                             ("bd_accuracy", f"BD-accuracy vs. {ANCHOR} [pt]")]):
+                                             ("bd_agreement", f"BD-agreement vs. {ANCHOR} [pt]")]):
             ax = axes[i, j]
             ax.axhline(0, color=SCHEME_STYLE[ANCHOR]["color"], linewidth=1.0, linestyle=":")  # 基準（D+DZ）
             for s in shown:
@@ -970,7 +970,7 @@ def main() -> None:
         print(f"  {out_dir / f'bd_vs_{ANCHOR}.csv'}")
         plot_burst_length(bd, out_dir)
     else:
-        print(f"  {ANCHOR} の結果が無いので、BD-rate / BD-accuracy は出しません")
+        print(f"  {ANCHOR} の結果が無いので、BD-rate / BD-agreement は出しません")
     write_summary(df, diff, args.run_dir, out_dir / "summary.md", bd)
     # RDC の方式が 2 つ以上ある（NACK ポリシーの比較など）ときは、それらだけを比べる表と図
     if write_rdc_policies(df, out_dir / "rdc_policies.md", args.bits):

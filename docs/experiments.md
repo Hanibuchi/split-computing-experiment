@@ -152,7 +152,7 @@ Video Streams"（IEEE Access 2026）の方式を、パケットロスのある�
   この設定のままそれになります。
 - **入れない方式**:
   - ARQ: 再送を待てるなら TCP で送ればよく、遅延を扱わないこの実験では比較として不適切
-  - H264: 画像用の符号化器を中間特徴に流用したもので、有力な比較相手ではない。点がビット数でなく QP なので BD-rate / BD-accuracy の表・図に入らず、スライス単位で落ちるので shuffle も効かない
+  - H264: 画像用の符号化器を中間特徴に流用したもので、有力な比較相手ではない。点がビット数でなく QP なので BD-rate / BD-agreement の表・図に入らず、スライス単位で落ちるので shuffle も効かない
   - 多系列（+S2 / +S5）
   - +QA
   - NACK ポリシーの各方式
@@ -167,8 +167,8 @@ Video Streams"（IEEE Access 2026）の方式を、パケットロスのある�
   - 表: `summary.md` の BD の表と一致率の表は L ごとに分かれます。
   - 一致率の図: `agreement_vs_loss_gilbert_L4.png` のように L ごとに 1 枚です。
   - バースト長の比較: L が 2 つ以上ある結果では、次の 2 つも出ます。
-    - `figures/burst_length.png`: 横軸 = バースト長（左端は Bernoulli）、行 = BD-rate / BD-accuracy の条件平均、列 = 損失率
-    - `summary.md` の「バースト長ごとの BD-rate / BD-accuracy」の表
+    - `figures/burst_length.png`: 横軸 = バースト長（左端は Bernoulli）、行 = BD-rate / BD-agreement の条件平均、列 = 損失率
+    - `summary.md` の「バースト長ごとの BD-rate / BD-agreement」の表
 
 ```bash
 CONFIG=configs/packet_loss_ucf101_thesis.yaml sbatch --array=0-11 scripts/slurm/packet_loss.sbatch
@@ -441,27 +441,28 @@ uv は python 自体をホーム（`~/.local/share/uv/python/`、全ノードで
 python scripts/packet_loss_plot.py runs/packet_loss_ucf101_merged
 ```
 
-#### BD-rate / BD-accuracy（D+DZ を基準にした rate–accuracy の比較）
+#### BD-rate / BD-agreement（D+DZ を基準にした rate–agreement の比較）
 
-`packet_loss_plot.py` は、方式ごとの rate–accuracy 曲線（横軸 = 送信量 `rate_kb_per_frame`、縦軸 = 一致率。
+`packet_loss_plot.py` は、方式ごとの rate–agreement 曲線（横軸 = 送信量 `rate_kb_per_frame`、縦軸 = 一致率。
 点 = ビット数、H264 は QP）の差を、Bjøntegaard Delta で 1 つの数値にまとめる。基準（anchor）は **D+DZ**
 （`packet_loss_plot.py` の `ANCHOR`）で、条件（モデルと分割点）× 損失条件ごとに、同じ損失条件の D+DZ と比べる。
 
 - **BD-rate [%]**: 同じ一致率を得るのに要る送信量の平均の増減。負なら D+DZ より少ない送信量で済む。
   一致率を横軸、log(送信量) を縦軸に補間して、両曲線の一致率が重なる区間で平均差 Δ を取り、`(exp(Δ) − 1) × 100`
-- **BD-accuracy [pt]**: 同じ送信量での一致率の平均の差（パーセントポイント）。正なら D+DZ より良い。
+- **BD-agreement [pt]**: 同じ送信量での一致率の平均の差（パーセントポイント）。正なら D+DZ より良い。
   log(送信量) を横軸に補間して、送信量が重なる区間で平均する
+  一致率（`agreement`）は量子化・ロスなしの元モデルとの top-1 一致率で、正解ラベルに対する精度（accuracy）ではないので、BD-accuracy ではなく BD-agreement と呼ぶ。
 - 補間は PCHIP（区分 3 次エルミート補間。JVET CTC の新しい BD 計算と同じ考え方）。元の Bjøntegaard の 3 次多項式と違い、
   点が 2〜3 個でも使え、点の間で波打たない。scipy に依存しないよう numpy で実装している
 - BD-rate では、送信量が少ない点より一致率が上がらない点（ビット数を上げても頭打ちの点）を除いてから補間する
   （一致率を横軸にするには、一致率が送信量に対して増える必要があるため）
 - 計算できない組は空欄（CSV では NaN）: 点が 2 個未満（ビット数が 1 つだけの実験や、BD-rate で頭打ちの点を除いた後）、
-  BD-accuracy で同じ送信量の点がある、または 2 曲線の範囲が重ならない
-  （例: VGG-16 のロスなしでは F+Sym の一致率の最高値が D+DZ の最低値より低いので、BD-rate は出ず BD-accuracy だけ出る）
+  BD-agreement で同じ送信量の点がある、または 2 曲線の範囲が重ならない
+  （例: VGG-16 のロスなしでは F+Sym の一致率の最高値が D+DZ の最低値より低いので、BD-rate は出ず BD-agreement だけ出る）
 - RDC・ARQ はロスなしでは D+DZ と同じ送信になるので、ロスなしの行は 0 になる
 
-結果は `figures/summary.md` の「D+DZ を基準にした BD-rate / BD-accuracy」の節（損失の系列ごとの表。Gilbert はバースト長ごと。末尾に、計算できた条件だけの単純平均の行と、その件数「計算できた数/条件数」の行）と、
-`figures/bd_vs_D+DZ.csv`（列: `model, loss, loss_model, loss_p, burst_len, loss_family, scheme, num_points, bd_rate, bd_accuracy`）に出る。
+結果は `figures/summary.md` の「D+DZ を基準にした BD-rate / BD-agreement」の節（損失の系列ごとの表。Gilbert はバースト長ごと。末尾に、計算できた条件だけの単純平均の行と、その件数「計算できた数/条件数」の行）と、
+`figures/bd_vs_D+DZ.csv`（列: `model, loss, loss_model, loss_p, burst_len, loss_family, scheme, num_points, bd_rate, bd_agreement`）に出る。
 `loss_family` は損失の系列（`bernoulli` / `gilbert(L=4)` のように Gilbert はバースト長ごと / `frame`）で、表と図はこの系列ごとに分ける。
 `num_points` は比べた方式の点の数（BD-rate で頭打ちの点を除く前）。ロスなしの行の `loss_model` は設定どおり（通常 `bernoulli`）。
 損失率の高いところでは平均に使えた条件が少ないことがあるので、「件数」の行も合わせて見ること。
@@ -762,11 +763,11 @@ Slurm を使わずに直接実行したときだけ、`python scripts/packet_los
 `packet_loss_plot.py` は、RDC の方式が 2 つ以上ある結果では次の 2 つも書き出します。
 
 - `figures/rdc_policies.md`: 次の 3 種類の表
-  1. 損失条件 × 方式の総合表。D+DZ を基準にした BD-rate / BD-accuracy の条件平均で、件数付き。各行の最良を太字にし、
+  1. 損失条件 × 方式の総合表。D+DZ を基準にした BD-rate / BD-agreement の条件平均で、件数付き。各行の最良を太字にし、
      最後の行は「ロスあり全体」の平均です
   2. 元の RDC を基準にした同じ表。どのポリシーが RDC を改善したかが分かります
   3. `--bits` のビット数での詳細。条件 × 損失条件ごとの一致率・送信量・I フレームにした割合・NACK 数
-- `figures/rdc_policies.png`: D+DZ・RDC・各ポリシーだけの rate–accuracy 図
+- `figures/rdc_policies.png`: D+DZ・RDC・各ポリシーだけの rate–agreement 図
 
 ### SDC（Synchronized Delta Coding）: ロス報告でクラウドの状態に合わせる差分符号化
 

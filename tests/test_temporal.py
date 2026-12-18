@@ -1418,22 +1418,22 @@ def test_plot_pchip():
 
 
 def test_plot_bd_metrics():
-    """BD-rate / BD-accuracy の符号と大きさ、計算できないときの NaN。"""
+    """BD-rate / BD-agreement の符号と大きさ、計算できないときの NaN。"""
     plot = _load_script("packet_loss_plot")
     rate = np.array([10.0, 20.0, 40.0, 80.0])
     acc = np.array([0.50, 0.70, 0.80, 0.85])
     assert plot.bd_rate(rate, acc, rate, acc) == pytest.approx(0, abs=1e-9)
-    assert plot.bd_accuracy(rate, acc, rate, acc) == pytest.approx(0, abs=1e-9)
-    # 同じ一致率を 0.8 倍の送信量で達成 → −20%。同じ曲線を x 方向にずらしただけなので BD-accuracy は正
+    assert plot.bd_agreement(rate, acc, rate, acc) == pytest.approx(0, abs=1e-9)
+    # 同じ一致率を 0.8 倍の送信量で達成 → −20%。同じ曲線を x 方向にずらしただけなので BD-agreement は正
     assert plot.bd_rate(rate, acc, rate * 0.8, acc) == pytest.approx(-20, abs=1e-6)
-    assert plot.bd_accuracy(rate, acc, rate * 0.8, acc) > 0
+    assert plot.bd_agreement(rate, acc, rate * 0.8, acc) > 0
     # 同じ送信量で一致率 +0.02 → +2 pt
-    assert plot.bd_accuracy(rate, acc, rate, acc + 0.02) == pytest.approx(2, abs=1e-6)
+    assert plot.bd_agreement(rate, acc, rate, acc + 0.02) == pytest.approx(2, abs=1e-6)
     # 点の順番によらない
     assert plot.bd_rate(rate, acc, (rate * 0.8)[::-1], acc[::-1]) == pytest.approx(-20, abs=1e-6)
     # 計算できない: 点 1 個 / 範囲が重ならない
     assert np.isnan(plot.bd_rate(rate, acc, [20.0], [0.7]))
-    assert np.isnan(plot.bd_accuracy(rate, acc, rate * 100, acc))
+    assert np.isnan(plot.bd_agreement(rate, acc, rate * 100, acc))
     # 頭打ちの点（送信量が増えても一致率が上がらない点）は BD-rate では除く: 3 点目を除いた曲線と同じ値になる
     flat = np.array([0.50, 0.72, 0.72, 0.85])
     assert plot.bd_rate(rate, acc, rate, flat) == pytest.approx(plot.bd_rate(rate, acc, rate[[0, 1, 3]], flat[[0, 1, 3]]))
@@ -1458,7 +1458,7 @@ def test_plot_bd_table():
     bd = plot.bd_table(df)
     assert list(bd.scheme) == ["F+Sym", "F+Sym"]
     assert bd.bd_rate.tolist() == pytest.approx([100, 100])  # 2 倍の送信量
-    assert (bd.bd_accuracy < 0).all()
+    assert (bd.bd_agreement < 0).all()
     text = "\n".join(plot.bd_sections(bd))
     assert "BD-rate" in text and "平均" in text and "RN-L2" in text
     assert plot.bd_table(df[df.scheme != "D+DZ"]).empty
@@ -1472,7 +1472,7 @@ def test_plot_bd_sections_layout():
     bd = pd.DataFrame({
         "model": ["A", "A", "B"], "loss": ["no_loss", "gilbert(p=0.1,L=4)", "no_loss"],
         "loss_model": ["bernoulli", "gilbert", "bernoulli"], "loss_p": [0.0, 0.1, 0.0],
-        "scheme": ["F+Sym"] * 3, "num_points": [4] * 3, "bd_rate": [10.0, np.nan, 30.0], "bd_accuracy": [-1.0, -2.0, -3.0],
+        "scheme": ["F+Sym"] * 3, "num_points": [4] * 3, "bd_rate": [10.0, np.nan, 30.0], "bd_agreement": [-1.0, -2.0, -3.0],
     })
     bd["model"] = pd.Categorical(bd["model"], categories=["A", "B"], ordered=True)
     text = "\n".join(plot.bd_sections(bd))
@@ -1481,7 +1481,7 @@ def test_plot_bd_sections_layout():
     assert "| 平均 | 0 | 20 |" in text and "| 件数 | 0.1 | 0/1 |" in text
     # ロスなしだけ → 表は 1 つ
     only = "\n".join(plot.bd_sections(bd[bd.loss_p == 0]))
-    assert only.count("### ロスなし") == 2  # BD-rate と BD-accuracy の節に 1 つずつ
+    assert only.count("### ロスなし") == 2  # BD-rate と BD-agreement の節に 1 つずつ
 
 
 def _burst_results():

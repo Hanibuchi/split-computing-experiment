@@ -6,7 +6,7 @@
 #   などは本番と同じ）。損失の条件も本番と同じ。
 #
 # 方式（9）:
-#   F+Sym / D+Sym / D+DZ: 論文の FD / DPCM / DPCM + dead-zone（D+DZ が BD-rate / BD-accuracy の基準）。
+#   F+Sym / D+Sym / D+DZ: 論文の FD / DPCM / DPCM + dead-zone（D+DZ が BD-rate / BD-agreement の基準）。
 #     F+Sym は差分を取らないのでロスが伝搬しない対照、D+Sym は dead-zone の効果を見る対照
 #   RDC: 提案手法（Re-anchored Delta Coding）。NACK を返す条件は TemporalSchemeConfig の nack の既定値で決まるので、
 #     NACK ポリシーの比較（packet_loss_ucf101_nack*.yaml）で一番良かったものを既定にすれば、この設定のままそれになる
@@ -16,7 +16,7 @@
 #     フレームの中で閉じた符号なので、バーストでまとめて落ちると復元できない
 #   D+DZ+G10 / D+DZ+G5: GoP を 10 / 5 フレームに短くする（動画で定番のロス対策）
 #   入れないもの: ARQ（再送を待てるなら TCP で送ればよく、遅延を扱わないこの実験では比較として不適切）、
-#     H264（画像用の符号化器を中間特徴に流用したもので、有力な比較相手ではない。点がビット数でなく QP なので BD-rate / BD-accuracy の表・図に入らず、スライス単位で落ちるので shuffle も効かない）、
+#     H264（画像用の符号化器を中間特徴に流用したもので、有力な比較相手ではない。点がビット数でなく QP なので BD-rate / BD-agreement の表・図に入らず、スライス単位で落ちるので shuffle も効かない）、
 #     多系列（+S2 / +S5）、q の決め方の確認用（+QA）、NACK ポリシーの各方式
 #
 # 損失（13）:
@@ -33,8 +33,8 @@
 #   Slurm クラスタ（target が 12 個なので --array=0-11 を付ける）:
 #     CONFIG=configs/packet_loss_ucf101_thesis.yaml sbatch --array=0-11 scripts/slurm/packet_loss.sbatch
 #   図と表は、全条件が終わるとまとめ用のジョブが自動で作る。バースト長ごとの比較は
-#     figures/burst_length.png（横軸 = バースト長、行 = BD-rate / BD-accuracy、列 = 損失率）と
-#     figures/summary.md の「バースト長ごとの BD-rate / BD-accuracy」の表
+#     figures/burst_length.png（横軸 = バースト長、行 = BD-rate / BD-agreement、列 = 損失率）と
+#     figures/summary.md の「バースト長ごとの BD-rate / BD-agreement」の表
 # =====================================================================
 
 base: packet_loss_ucf101.yaml

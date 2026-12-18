@@ -22,8 +22,8 @@
 #     CONFIG=configs/packet_loss_ucf101_nack.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch
 #   図と表: Slurm では全条件が終わるとまとめ用のジョブ（scripts/slurm/packet_loss_merge.sbatch）が自動で作る。
 #     ローカルで直接実行したときだけ python scripts/packet_loss_plot.py runs/<実行フォルダ> を手で実行する
-#     → figures/rdc_policies.md（ポリシーごとの BD-rate / BD-accuracy の総合表、RDC を基準にした表、4 bit の詳細）
-#       figures/rdc_policies.png（D+DZ・RDC・各ポリシーだけの rate–accuracy 図）
+#     → figures/rdc_policies.md（ポリシーごとの BD-rate / BD-agreement の総合表、RDC を基準にした表、4 bit の詳細）
+#       figures/rdc_policies.png（D+DZ・RDC・各ポリシーだけの rate–agreement 図）
 # =====================================================================
 
 base: packet_loss_ucf101.yaml
