@@ -15,11 +15,12 @@ targets:
   - {model: {name: resnet50, pretrained: true, trace_depth: 1}, split_point: layer2}                 # L2: 512x28x28
   - {model: {name: vgg16, pretrained: true, trace_depth: 2}, split_point: features_16}              # 16: 256x28x28
 
-# バーストロス（Gilbert-Elliott）だけ。no_loss は agreement_drop の基準（シードによらず 1 回だけ実行するので軽い）
+# バーストロス（Gilbert-Elliott）だけ。本番の損失条件のうち L=4 の 3 つと、p=0.05 の L=2 / 3（計算時間を抑えるため 5 条件だけ）。
+# no_loss は agreement_drop の基準（シードによらず 1 回だけ実行するので軽い）
 losses:
   - {name: bernoulli, p: 0.0, label: no_loss}
   - {name: gilbert_elliott, p: 0.01, burst_len: 4}
-  - {name: gilbert_elliott, p: 0.02, burst_len: 4}
   - {name: gilbert_elliott, p: 0.05, burst_len: 4}
   - {name: gilbert_elliott, p: 0.1, burst_len: 4}
-  - {name: gilbert_elliott, p: 0.2, burst_len: 4}
+  - {name: gilbert_elliott, p: 0.05, burst_len: 2}
+  - {name: gilbert_elliott, p: 0.05, burst_len: 3}

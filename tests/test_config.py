@@ -77,7 +77,7 @@ def test_packet_loss_main_config():
 
 
 def test_packet_loss_thesis_config():
-    """卒論のメイン実験（packet_loss_ucf101_thesis.yaml）: 方式 8 つ、Bernoulli と GE（L = 2/4/8/16）、ほかは本番と同じ。"""
+    """卒論のメイン実験（packet_loss_ucf101_thesis.yaml）: 方式 8 つ、Bernoulli と単純 Gilbert（GE, L = 2/3/4）、ほかは本番と同じ。"""
     full = load_config(PacketLossConfig, CONFIGS / "packet_loss_ucf101.yaml")
     cfg = load_config(PacketLossConfig, CONFIGS / "packet_loss_ucf101_thesis.yaml")
     assert [s.name for s in cfg.schemes] == [
@@ -102,9 +102,10 @@ def test_packet_loss_thesis_config():
     assert all(s.get("nack") == "any" for s in raw_full["schemes"] if s.get("rdc"))
     assert sum(l.p == 0 for l in cfg.losses) == 1
     lossy = [(l.name, l.p, l.burst_len if l.name == "gilbert_elliott" else None) for l in cfg.losses if l.p > 0]
-    ps = [0.02, 0.05, 0.1]
+    ps = [0.01, 0.05, 0.1]
     assert sorted(lossy, key=str) == sorted([("bernoulli", p, None) for p in ps]
-                                            + [("gilbert_elliott", p, L) for L in (2, 4, 8, 16) for p in ps], key=str)
+                                            + [("gilbert_elliott", p, L) for L in (2, 3, 4) for p in ps], key=str)
+    assert cfg.losses == full.losses  # 損失の条件は本番と同じ
     assert len({l.display_name() for l in cfg.losses}) == len(cfg.losses)  # 結果の loss 列で区別できる
     assert cfg.targets == full.targets and len(cfg.targets) == 12
     assert (cfg.bits, cfg.gop, cfg.mtu, cfg.seeds, cfg.data) == (full.bits, full.gop, full.mtu, full.seeds, full.data)

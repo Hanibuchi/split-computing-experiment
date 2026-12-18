@@ -27,6 +27,7 @@
 #          CONFIG=configs/packet_loss_ucf101_nack_rdo.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch
 #   校正のビット数は、この設定の bits（2 / 4 / 8）。μ はビット数の隣の点との差分なので、bits を変えたら校正し直す。
 #
+#   損失: ロスなし、Bernoulli 0.01 / 0.05 / 0.1、Gilbert-Elliott（L=4）0.05 / 0.1（本番の損失条件の部分集合）
 #   実行時間: 「RDC 系の方式数 × ビット数 × ロスあり条件の数」にほぼ比例する。7 × 3 × 5 = 105 で、nack_tune（72）の約 1.5 倍。
 #     RDC+RDO-D はフレームごとに 1 bit 粗い量子化とエントロピーの計算が増えるので、ほかの RDC 系より少し重い。
 #   結果を見るときの注意: ビット数が nack と違うので、BD 値は nack の結果とは直接比べず、この実行の中で比べる。
@@ -51,7 +52,7 @@ bits: [2, 4, 8]
 losses:
   - {name: bernoulli, p: 0.0, label: no_loss}
   - {name: bernoulli, p: 0.01}
-  - {name: bernoulli, p: 0.02}
   - {name: bernoulli, p: 0.05}
   - {name: bernoulli, p: 0.1}
   - {name: gilbert_elliott, p: 0.05, burst_len: 4}
+  - {name: gilbert_elliott, p: 0.1, burst_len: 4}

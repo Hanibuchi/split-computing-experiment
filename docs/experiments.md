@@ -140,7 +140,7 @@ Video Streams"（IEEE Access 2026）の方式を、パケットロスのある�
 
 卒論で扱う方式と条件は、この設定に入れたものだけです。ここに無い方式は卒論では触れません。
 下の `configs/packet_loss_ucf101.yaml`（これまでのメイン実験）を base にして、schemes と losses だけを置き換えています。
-12 条件・ビット数 2/4/6/8・GoP 30・クリップ 30 本・シード 3 つなどは同じです。
+12 条件・ビット数 2/4/6/8・GoP 30・クリップ 30 本・シード 3 つ・損失の条件などは同じです。
 
 - **方式（8）**:
   - 論文の F+Sym / D+Sym / D+DZ（D+DZ が BD 値の基準）
@@ -156,12 +156,13 @@ Video Streams"（IEEE Access 2026）の方式を、パケットロスのある�
   - 多系列（+S2 / +S5）
   - +QA
   - RDC の派生（RDC3・NACK ポリシーの各方式）
-- **損失（16）**: ロスなしに加え、Bernoulli と Gilbert-Elliott を p = 0.02 / 0.05 / 0.1 で並べます。
-  Gilbert-Elliott は平均バースト長 L = 2 / 4 / 8 / 16 パケットの 4 通りです。
+- **損失（13）**: ロスなしに加え、Bernoulli と単純 Gilbert モデルを p = 0.01 / 0.05 / 0.1 で並べます。
+  単純 Gilbert モデルは平均バースト長 L = 2 / 3 / 4 パケットの 3 通りです。
+  - 単純 Gilbert モデル（実装名 `gilbert_elliott`）: Good / Bad の 2 状態のマルコフ連鎖で、Good では落ちず、Bad では必ず落ちます。
+    パラメータは平均ロス率 p と平均バースト長 L の 2 つです（各状態の中でも確率的に落ちる 4 パラメータの Gilbert-Elliott モデルの特別な場合）。
   - L を 1 つの値に決める根拠に頼らないよう、L を振って結論が L によらないかを見ます（感度分析）。
-  - p = 0.01 は差が出にくく、p = 0.2 は BD-rate が計算できない条件が多いので入れていません。
 - **実行時間**: 時間のほとんどは RDC が占めます。RDC は損失条件ごとに符号化し直し、ほかの方式は 1 回の符号化で済むためです。
-  RDC は 1 方式 × 4 ビット数 × 15 条件 = 60 で、これまでのメイン実験（RDC・RDC3 × 4 × 10 = 80）より小さくなります。
+  RDC は 1 方式 × 4 ビット数 × 12 条件 = 48 で、これまでのメイン実験（RDC・RDC3 × 4 × 12 = 96）の半分です。
 - **結果の見方**: `packet_loss_plot.py` は、GE を L ごとに別の系列として扱います。
   - 表: `summary.md` の BD の表と一致率の表は L ごとに分かれます。
   - 一致率の図: `agreement_vs_loss_gilbert_elliott_L4.png` のように L ごとに 1 枚です。
@@ -181,8 +182,9 @@ CONFIG=configs/packet_loss_ucf101_thesis.yaml sbatch --array=0-11 scripts/slurm/
   θ = 0、範囲 R = P99、方式 F+Sym / D+Sym / D+DZ
 - **自分で決めた項目**: パケットロスのモデルと率（論文はパケットロスを扱っていない）。
   - メイン: **Bernoulli**（各パケットが独立に確率 p で落ちる。理論的に扱いやすいのでこちらを主に見る）
-  - サブ: **Gilbert-Elliott**（平均バースト長 4 パケットのバーストロス）
-  - ロス率はどちらも p = 0.01, 0.02, 0.05, 0.1, 0.2（と基準の p = 0）。フレーム単位のロス（`frame`）は実装はあるが、メイン実験では使わない
+  - サブ: **単純 Gilbert モデル**（実装名 `gilbert_elliott`。平均バースト長 L = 2 / 3 / 4 パケットのバーストロス）
+  - ロス率はどちらも p = 0.01, 0.05, 0.1（と基準の p = 0）。フレーム単位のロス（`frame`）は実装はあるが、メイン実験では使わない
+  - NACK ポリシーの比較などの小さな実験（`packet_loss_ucf101_nack*.yaml` / `_sdc.yaml` / `_quick.yaml`）は、計算時間を抑えるため条件を絞っている
 - **扱わない項目**: 帯域・遅延・deadline。パケットロス実験の結果（一致率・送信量）はこれらに依存しないので、設定にも出てこない。
   RDC の NACK の遅れもフレーム数 `feedback_delay: d` だけで表す
 - 独自の方式として、多系列 DPCM（D+DZ+S2 / S5）、提案手法 RDC（Re-anchored Delta Coding。RDC / RDC3）、FEC（D+DZ+FEC10 / FEC25）を比べる。
@@ -201,14 +203,14 @@ CONFIG=configs/packet_loss_ucf101_thesis.yaml sbatch --array=0-11 scripts/slurm/
 3. 新手法を試す段階（お試し）: `python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.yaml`
    - 本番の設定を `base:` で読み、モデルを resnet50 / vgg16 の 2 つ、損失を Gilbert-Elliott（と基準の no_loss）だけに減らしたもの。
      方式・ビット数・クリップ数・シードは本番と同じ（方式を足すときは本番の設定に書けば、お試し側にも反映される）
-   - 損失・シードの組は 31 → 16 通り。結果は `runs/packet_loss_ucf101_quick_<日時>/` に出るので本番と混ざらない
+   - 損失・シードの組は 37 → 16 通り。結果は `runs/packet_loss_ucf101_quick_<日時>/` に出るので本番と混ざらない
    - `--scheme D+DZ --scheme RDC` のように方式も絞れる（`--target` と同じく複数回指定できる。本番の設定にも使える）
 4. 本番: `python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101.yaml`
    （時間がかかるので、ssh で動かすなら tmux の中で。Slurm クラスタでは下の「Slurm クラスタで動かす」を参照）
 
 実行時間について:
 - 端末側の符号化（I/P の判定・差分の計算・量子化・エントロピー・パケット分割）は損失条件によらないので、
-  クリップごとに (方式, ビット数) ごとに 1 回だけ行い、全ての損失条件・シード（既定の設定で 31 通り）で使い回す。
+  クリップごとに (方式, ビット数) ごとに 1 回だけ行い、全ての損失条件・シード（既定の設定で 37 通り）で使い回す。
   以前は損失条件ごとに符号化し直していた。結果は以前の版と完全に一致する（`tests/test_temporal.py` で確認している）。
   ResNet50/layer2 相当の特徴で、CPU 側の処理が約 10 倍速くなる
 - 符号化・復号は CPU で行い、GPU は tail だけに使う
@@ -656,7 +658,7 @@ NACK しなかったロスは concealment（hold）で補ったまま、端末�
   効果は `forced_intra_per_frame`（I フレームで送り直した割合）と `bytes_per_frame` で見ます。
 
 比較用の設定は `configs/packet_loss_ucf101_nack.yaml` です。条件は、パケット数の違う RN-L1 / RN-L2 / VGG-16 / Eff-S4 の 4 つです。
-方式は D+DZ・RDC と上の全手法、ビット数は 2〜8、損失は Bernoulli 0〜0.1 と GE 0.05 / 0.1 です。
+方式は D+DZ・RDC と上の全手法、ビット数は 2〜8、損失は Bernoulli と GE（L = 4）の 0.01 / 0.05 / 0.1 です（メイン実験の損失条件の部分集合）。
 
 設定ファイルの決まり:
 - `packet_loss_ucf101_nack.yaml` には NACK ポリシーの**全方式**を登録します。新しい方式を作ったら、まずここに足します。
@@ -843,7 +845,7 @@ python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.ya
 ```
 
 FEC の検証用に `configs/packet_loss_ucf101_fec.yaml` もあります。efficientnet_v2_s / features_4 と vgg16 / features_16 の 2 モデル、
-F+Sym / D+DZ / D+DZ+FEC10 / D+DZ+FEC25 の 4 方式、ロスは本番と同じ bernoulli と gilbert_elliott のロス率 0〜0.2 を回します
+F+Sym / D+DZ / D+DZ+FEC10 / D+DZ+FEC25 の 4 方式、ロスは本番と同じ（bernoulli と gilbert_elliott のロス率 0〜0.1、gilbert_elliott の平均バースト長 L = 2 / 3 / 4）を回します
 （モデルと方式以外の項目は本番の設定と同じ）。
 1 フレームのパケット数が少ないモデル（efficientnet_v2_s）と多いモデル（vgg16）で、FEC の効き方を比べられます。
 Slurm クラスタでは target が 2 つなので `--array=0-1` を付けて投げます:

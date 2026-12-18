@@ -104,7 +104,7 @@ SERIES_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#6250d6
 LOSS_MODELS = ["bernoulli", "gilbert_elliott", "frame"]
 LOSS_MODEL_LABEL = {"bernoulli": "Bernoulli", "gilbert_elliott": "Gilbert-Elliott", "frame": "Frame loss"}
 # GoP 曲線で並べる代表的な損失条件
-#   結果にある最初の 4 つまで使う（本番は p=0.2、卒論の thesis は p=0.1 とバースト長 L=4 / 16 が入る）
+#   結果にある最初の 4 つまで使う（今の本番・thesis では no_loss / B0.05 / B0.1 / GE(0.1, L=4)。p=0.2 は以前の本番の結果用）
 GOP_LOSSES = ["no_loss", "bernoulli(p=0.05)", "bernoulli(p=0.2)", "gilbert_elliott(p=0.2,L=4)",
               "bernoulli(p=0.1)", "gilbert_elliott(p=0.1,L=4)", "gilbert_elliott(p=0.1,L=16)"]
 
@@ -710,7 +710,7 @@ def write_summary(df: pd.DataFrame, diff: pd.DataFrame, run_dir: Path, path: Pat
 # ---------------------------------------------------------------- RDC の NACK ポリシーの比較
 
 #: rdc_policies.png に並べる代表の損失条件（結果にあるものだけ）
-RDC_LOSSES = ["no_loss", "bernoulli(p=0.02)", "bernoulli(p=0.05)", "bernoulli(p=0.1)",
+RDC_LOSSES = ["no_loss", "bernoulli(p=0.01)", "bernoulli(p=0.02)", "bernoulli(p=0.05)", "bernoulli(p=0.1)",
               "gilbert_elliott(p=0.05,L=4)", "gilbert_elliott(p=0.1,L=4)"]
 
 

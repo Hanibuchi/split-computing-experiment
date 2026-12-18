@@ -99,21 +99,24 @@ shuffle: true             # 要素をランダムに並べ替えてからパケ�
 concealment: hold         # 届かなかった要素: hold（直前の値）/ zero
 
 # パケットロスのモデル（論文には無いので自分で決めた）
-#   メイン: bernoulli（各パケットが独立に確率 p で落ちる）
-#   サブ  : gilbert_elliott（平均ロス率 p・平均バースト長 4 パケットのバーストロス）
+#   メイン: bernoulli（各パケットが独立に確率 p で落ちる）p = 0.01 / 0.05 / 0.1
+#   サブ  : gilbert_elliott（単純 Gilbert モデル: Good では落ちず Bad では必ず落ちる 2 状態。平均ロス率 p・平均バースト長 L）
+#           p = 0.01 / 0.05 / 0.1 × L = 2 / 3 / 4 パケット
 #   フレーム単位のロス（name: frame）も実装はあるが、メイン実験では使わない
-#   損失・シードの組は 1（no_loss。シードによらず 1 回）+ 10 条件 × 3 シード = 31 通り
+#   損失・シードの組は 1（no_loss。シードによらず 1 回）+ 12 条件 × 3 シード = 37 通り
 losses:
   - {name: bernoulli, p: 0.0, label: no_loss}
   - {name: bernoulli, p: 0.01}
-  - {name: bernoulli, p: 0.02}
   - {name: bernoulli, p: 0.05}
   - {name: bernoulli, p: 0.1}
-  - {name: bernoulli, p: 0.2}
+  - {name: gilbert_elliott, p: 0.01, burst_len: 2}
+  - {name: gilbert_elliott, p: 0.05, burst_len: 2}
+  - {name: gilbert_elliott, p: 0.1, burst_len: 2}
+  - {name: gilbert_elliott, p: 0.01, burst_len: 3}
+  - {name: gilbert_elliott, p: 0.05, burst_len: 3}
+  - {name: gilbert_elliott, p: 0.1, burst_len: 3}
   - {name: gilbert_elliott, p: 0.01, burst_len: 4}
-  - {name: gilbert_elliott, p: 0.02, burst_len: 4}
   - {name: gilbert_elliott, p: 0.05, burst_len: 4}
   - {name: gilbert_elliott, p: 0.1, burst_len: 4}
-  - {name: gilbert_elliott, p: 0.2, burst_len: 4}
 
 seeds: [0, 1, 2]
