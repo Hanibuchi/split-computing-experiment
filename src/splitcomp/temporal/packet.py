@@ -41,10 +41,11 @@ FEC（:func:`fec_parity` / :func:`fec_recover`）:
 
 損失モデル（:func:`build_loss_model` で設定から作る）:
     bernoulli       : 各パケットを独立に確率 p で落とす
-    gilbert_elliott : Good / Bad の 2 状態マルコフ連鎖（Bad 中は全て落ちる）。平均損失率 p・平均バースト長 burst_len
+    gilbert         : 単純 Gilbert モデル。Good / Bad の 2 状態マルコフ連鎖で、Good では落ちず Bad では必ず落ちる。
+                      平均損失率 p・平均バースト長 burst_len（以前の名前 gilbert_elliott でも使える）
     frame           : フレーム単位で、確率 p でそのフレームの全パケットを落とす
 
-損失モデルの状態（Gilbert-Elliott の状態）はフレームをまたいで引き継がれる。
+損失モデルの状態（Gilbert モデルの状態）はフレームをまたいで引き継がれる。
 
 独自の損失モデルの登録例::
 
@@ -338,9 +339,12 @@ class BernoulliLoss(LossModel):
         return self.rng.random(num_packets) < self.p
 
 
-@register_loss_model("gilbert_elliott")
-class GilbertElliottLoss(LossModel):
-    """2 状態の Gilbert モデル。Good では落ちず、Bad では必ず落ちる。
+@register_loss_model("gilbert_elliott")  # 以前の名前（古い実行フォルダの config.yaml を読むため）
+@register_loss_model("gilbert")
+class GilbertLoss(LossModel):
+    """単純 Gilbert モデル（2 状態）。Good では落ちず、Bad では必ず落ちる。
+
+    各状態の中でも確率で落ちる Gilbert-Elliott モデルの、Good の受信確率 k = 1・Bad の受信確率 h = 0 の場合。
 
     Bad → Good の遷移確率 r = 1 / burst_len（平均バースト長 = burst_len）、
     Good → Bad の遷移確率 g = p·r / (1 − p)（定常状態の損失率 = p）。
@@ -349,7 +353,7 @@ class GilbertElliottLoss(LossModel):
 
     def __init__(self, cfg: LossConfig, seed: int = 0):
         if not 0.0 <= cfg.p < 1.0:
-            raise ValueError(f"gilbert_elliott の p は [0, 1) で指定してください: {cfg.p}")
+            raise ValueError(f"{cfg.name} の p は [0, 1) で指定してください: {cfg.p}")
         if cfg.burst_len < 1.0:
             raise ValueError(f"burst_len は 1 以上で指定してください: {cfg.burst_len}")
         self.r = 1.0 / cfg.burst_len

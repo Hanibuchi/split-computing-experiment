@@ -11,7 +11,7 @@
 #     30 フレーム（30fps）・GoP 30・ビット数 2/4/6/8（Table 8）・θ = 0・範囲 R = P99・方式 F+Sym / D+Sym / D+DZ
 #     （P フレームの q は p_step: intra なので、ロスなしの一致率は Table 8（論文の式 (9) どおり q を毎フレーム決め直す設定）と完全には一致しない）
 #   - 自分で決めた項目: パケットロスのモデルと率（論文はパケットロスを扱っていない）。
-#     メインは Bernoulli（独立なロス。理論的に扱いやすい）、サブで Gilbert-Elliott（バーストロス）
+#     メインは Bernoulli（独立なロス。理論的に扱いやすい）、サブで単純 Gilbert モデル（バーストロス）
 #   - パケットへの詰め方: Itahara et al. (GLOBECOM 2021) にならい、要素をランダムに並べ替えてから詰める（shuffle: true）。
 #     1 パケットのロスが特定のチャネルに集中せず、要素ごとの欠損になる（欠けた要素の補い方は concealment で、論文の 1/(1−p) 倍はしない）
 #   - 帯域・遅延・deadline は扱わない（結果はこれらに依存しない。RDC の NACK の遅れはフレーム数 d だけで表す）
@@ -100,7 +100,7 @@ concealment: hold         # 届かなかった要素: hold（直前の値）/ ze
 
 # パケットロスのモデル（論文には無いので自分で決めた）
 #   メイン: bernoulli（各パケットが独立に確率 p で落ちる）p = 0.01 / 0.05 / 0.1
-#   サブ  : gilbert_elliott（単純 Gilbert モデル: Good では落ちず Bad では必ず落ちる 2 状態。平均ロス率 p・平均バースト長 L）
+#   サブ  : gilbert（単純 Gilbert モデル: Good では落ちず Bad では必ず落ちる 2 状態。平均ロス率 p・平均バースト長 L）
 #           p = 0.01 / 0.05 / 0.1 × L = 2 / 3 / 4 パケット
 #   フレーム単位のロス（name: frame）も実装はあるが、メイン実験では使わない
 #   損失・シードの組は 1（no_loss。シードによらず 1 回）+ 12 条件 × 3 シード = 37 通り
@@ -109,14 +109,14 @@ losses:
   - {name: bernoulli, p: 0.01}
   - {name: bernoulli, p: 0.05}
   - {name: bernoulli, p: 0.1}
-  - {name: gilbert_elliott, p: 0.01, burst_len: 2}
-  - {name: gilbert_elliott, p: 0.05, burst_len: 2}
-  - {name: gilbert_elliott, p: 0.1, burst_len: 2}
-  - {name: gilbert_elliott, p: 0.01, burst_len: 3}
-  - {name: gilbert_elliott, p: 0.05, burst_len: 3}
-  - {name: gilbert_elliott, p: 0.1, burst_len: 3}
-  - {name: gilbert_elliott, p: 0.01, burst_len: 4}
-  - {name: gilbert_elliott, p: 0.05, burst_len: 4}
-  - {name: gilbert_elliott, p: 0.1, burst_len: 4}
+  - {name: gilbert, p: 0.01, burst_len: 2}
+  - {name: gilbert, p: 0.05, burst_len: 2}
+  - {name: gilbert, p: 0.1, burst_len: 2}
+  - {name: gilbert, p: 0.01, burst_len: 3}
+  - {name: gilbert, p: 0.05, burst_len: 3}
+  - {name: gilbert, p: 0.1, burst_len: 3}
+  - {name: gilbert, p: 0.01, burst_len: 4}
+  - {name: gilbert, p: 0.05, burst_len: 4}
+  - {name: gilbert, p: 0.1, burst_len: 4}
 
 seeds: [0, 1, 2]

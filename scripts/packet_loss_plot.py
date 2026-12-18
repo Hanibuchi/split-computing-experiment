@@ -2,7 +2,7 @@
 
 出力（既定は <run_dir>/figures/）:
     agreement_vs_loss_<損失の系列>.png  損失率ごとの一致率（行=条件、列=ビット数、線=方式）。系列は bernoulli /
-                                        gilbert_elliott_L4（GE はバースト長ごと）/ frame
+                                        gilbert_L4（Gilbert はバースト長ごと）/ frame
     agreement_drop_heatmap.png          ロスなしからの一致率の低下（モデル平均）
     dpcm_vs_fd.png                      D+DZ と F+Sym の一致率の差（0 を下回ると DPCM が負ける）
     gop_curve_<条件>.png                GoP 内の位置ごとの一致率と特徴 MSE（ロスの伝搬）
@@ -10,7 +10,7 @@
     loss_rate_check.png                 指定した損失率と実際のパケット損失率
     clamp_rate.png                      ロスなしで、P フレームのインデックスが範囲の端に飽和した割合（列 clamp_rate がある結果のみ）
     bd_vs_D+DZ.csv                      D+DZ を基準にした BD-rate [%] / BD-accuracy [pt]（条件 × 損失条件 × 方式）
-    burst_length.png                    GE のバースト長が 2 つ以上あるとき: 横軸 = バースト長（左端は Bernoulli）の BD 値
+    burst_length.png                    Gilbert のバースト長が 2 つ以上あるとき: 横軸 = バースト長（左端は Bernoulli）の BD 値
     summary.md                          ロスなしの表、損失の系列ごとの表、DPCM が FD を下回る損失率、BD-rate / BD-accuracy の表、
                                         バースト長ごとの BD-rate / BD-accuracy の表
     rdc_policies.md / rdc_policies.png  RDC の方式が 2 つ以上あるとき: NACK ポリシーなどの比較（BD の総合表・RDC 基準の表・
@@ -39,7 +39,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter  # noqa: E402
 
-from splitcomp.config import upgrade_legacy_rdc_name  # noqa: E402
+from splitcomp.config import upgrade_legacy_loss_name, upgrade_legacy_rdc_name  # noqa: E402
 from splitcomp.temporal.paper_values import KEYS, LABEL  # noqa: E402
 
 # 方式の表示順と色・マーカー（すべての図で共通）。結果に無い方式は main で除く
@@ -101,12 +101,12 @@ SCHEME_STYLE = {
 }
 # ビット数・損失モデル用の色（固定の順に使う）
 SERIES_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#6250d6"]
-LOSS_MODELS = ["bernoulli", "gilbert_elliott", "frame"]
-LOSS_MODEL_LABEL = {"bernoulli": "Bernoulli", "gilbert_elliott": "Gilbert-Elliott", "frame": "Frame loss"}
+LOSS_MODELS = ["bernoulli", "gilbert", "frame"]
+LOSS_MODEL_LABEL = {"bernoulli": "Bernoulli", "gilbert": "Gilbert", "frame": "Frame loss"}
 # GoP 曲線で並べる代表的な損失条件
-#   結果にある最初の 4 つまで使う（今の本番・thesis では no_loss / B0.05 / B0.1 / GE(0.1, L=4)。p=0.2 は以前の本番の結果用）
-GOP_LOSSES = ["no_loss", "bernoulli(p=0.05)", "bernoulli(p=0.2)", "gilbert_elliott(p=0.2,L=4)",
-              "bernoulli(p=0.1)", "gilbert_elliott(p=0.1,L=4)", "gilbert_elliott(p=0.1,L=16)"]
+#   結果にある最初の 4 つまで使う（今の本番・thesis では no_loss / B0.05 / B0.1 / Gil(0.1, L=4)。p=0.2 は以前の本番の結果用）
+GOP_LOSSES = ["no_loss", "bernoulli(p=0.05)", "bernoulli(p=0.2)", "gilbert(p=0.2,L=4)",
+              "bernoulli(p=0.1)", "gilbert(p=0.1,L=4)", "gilbert(p=0.1,L=16)"]
 
 plt.rcParams.update({
     "figure.dpi": 120,
@@ -130,6 +130,8 @@ plt.rcParams.update({
 def load(run_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame | None]:
     """results と gop_curve を読む。gop_curve には results の loss_model / loss_p を付ける。"""
     df = pd.read_csv(run_dir / "results.csv")
+    # 以前の損失モデル名 gilbert_elliott（中身は単純 Gilbert モデルで同じ）の結果は gilbert に読み替える
+    df = upgrade_legacy_loss_columns(df)
     # 旧名（rps / prs 列・D+DZ+RPS / D+DZ+PRS など）の結果は RDC の名前に読み替える
     if "rdc" not in df:
         old = next((k for k in ("rps", "prs") if k in df), None)  # 両方あっても rdc 列は 1 本だけにする
@@ -150,7 +152,7 @@ def load(run_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame | None]:
     gop_path = run_dir / "gop_curve.csv"
     gop = None
     if gop_path.exists():
-        gop = pd.read_csv(gop_path)
+        gop = upgrade_legacy_loss_columns(pd.read_csv(gop_path))
         gop["scheme"] = gop["scheme"].map(upgrade_legacy_rdc_name)
         gop["bits"] = gop["bits"].astype("Int64")
         loss_map = df[["loss", "loss_model", "loss_p", "burst_len", "loss_family"]].drop_duplicates("loss")
@@ -161,6 +163,14 @@ def load(run_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame | None]:
     if gop is not None:
         gop = label_conditions(gop)
     return df, gop
+
+
+def upgrade_legacy_loss_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """loss / loss_model / loss_family 列の以前の名前 gilbert_elliott を gilbert にする（列が無ければ何もしない）。"""
+    for col in ("loss", "loss_model", "loss_family"):
+        if col in df:
+            df[col] = df[col].map(upgrade_legacy_loss_name)
+    return df
 
 
 def condition_label(model: str, split_point: str) -> str:
@@ -190,23 +200,23 @@ def models_of(df: pd.DataFrame) -> list[str]:
 
 # ---------------------------------------------------------------- 損失の系列（損失モデル × バースト長）
 #
-# 図と表は「損失の系列」ごとに分ける: Bernoulli・Gilbert-Elliott をバースト長 L ごと（gilbert_elliott(L=4) など）・frame。
-# 同じ損失率 p で L の違う Gilbert-Elliott を混ぜないため（混ぜると表が重複したり、別の L が平均されたりする）。
+# 図と表は「損失の系列」ごとに分ける: Bernoulli・単純 Gilbert をバースト長 L ごと（gilbert(L=4) など）・frame。
+# 同じ損失率 p で L の違う Gilbert を混ぜないため（混ぜると表が重複したり、別の L が平均されたりする）。
 
 def with_loss_family(df: pd.DataFrame) -> pd.DataFrame:
-    """burst_len 列（Gilbert-Elliott 以外は NaN）と loss_family 列を付ける。既にあればそのまま返す。
+    """burst_len 列（Gilbert 以外は NaN）と loss_family 列を付ける。既にあればそのまま返す。
 
-    burst_len 列の無い結果は、loss 列の名前（gilbert_elliott(p=0.1,L=4) の L=4）から読む。
+    burst_len 列の無い結果は、loss 列の名前（gilbert(p=0.1,L=4) の L=4）から読む。
     """
     if "loss_family" in df:
         return df
     df = df.copy()
-    from_name = [float(m.group(1)) if lm == "gilbert_elliott" and (m := re.search(r"L=([0-9.]+)", str(loss)))
+    from_name = [float(m.group(1)) if lm == "gilbert" and (m := re.search(r"L=([0-9.]+)", str(loss)))
                  else np.nan for lm, loss in zip(df["loss_model"], df["loss"])]
     # 古い結果（列なし）と新しい結果を merge_results でまとめると、列はあっても空欄の行ができるので、行ごとに補う
     burst = pd.to_numeric(df["burst_len"], errors="coerce") if "burst_len" in df else pd.Series(np.nan, index=df.index)
     df["burst_len"] = burst.fillna(pd.Series(from_name, index=df.index))
-    df["loss_family"] = [f"gilbert_elliott(L={b:g})" if lm == "gilbert_elliott" and np.isfinite(b) else lm
+    df["loss_family"] = [f"gilbert(L={b:g})" if lm == "gilbert" and np.isfinite(b) else lm
                          for lm, b in zip(df["loss_model"], df["burst_len"])]
     return df
 
@@ -217,20 +227,20 @@ def _family_parts(f: str) -> tuple[str, float]:
 
 
 def family_key(f: str) -> tuple[int, float]:
-    """系列の並び順: Bernoulli → Gilbert-Elliott（L の小さい順）→ frame → それ以外。"""
+    """系列の並び順: Bernoulli → Gilbert（L の小さい順）→ frame → それ以外。"""
     model, burst = _family_parts(f)
     return (LOSS_MODELS.index(model) if model in LOSS_MODELS else len(LOSS_MODELS), burst)
 
 
 def family_label(f: str) -> str:
-    """図と表に出す系列の名前（例: Gilbert-Elliott (L=4)）。"""
+    """図と表に出す系列の名前（例: Gilbert (L=4)）。"""
     model, burst = _family_parts(f)
     name = LOSS_MODEL_LABEL.get(model, model)
     return f"{name} (L={burst:g})" if burst else name
 
 
 def family_slug(f: str) -> str:
-    """ファイル名に使う系列の名前（例: gilbert_elliott_L4）。"""
+    """ファイル名に使う系列の名前（例: gilbert_L4）。"""
     model, burst = _family_parts(f)
     return f"{model}_L{burst:g}" if burst else model
 
@@ -247,8 +257,8 @@ def by_family(df: pd.DataFrame, f: str) -> pd.DataFrame:
 
 
 def short_loss(loss: str) -> str:
-    """損失条件の短い表示（gilbert_elliott → GE）。"""
-    return loss.replace("gilbert_elliott", "GE")
+    """損失条件の短い表示（gilbert → Gil）。"""
+    return loss.replace("gilbert", "Gil")
 
 
 def scheme_legend(fig: plt.Figure) -> None:
@@ -711,7 +721,7 @@ def write_summary(df: pd.DataFrame, diff: pd.DataFrame, run_dir: Path, path: Pat
 
 #: rdc_policies.png に並べる代表の損失条件（結果にあるものだけ）
 RDC_LOSSES = ["no_loss", "bernoulli(p=0.01)", "bernoulli(p=0.02)", "bernoulli(p=0.05)", "bernoulli(p=0.1)",
-              "gilbert_elliott(p=0.05,L=4)", "gilbert_elliott(p=0.1,L=4)"]
+              "gilbert(p=0.05,L=4)", "gilbert(p=0.1,L=4)"]
 
 
 def rdc_schemes(df: pd.DataFrame) -> list[str]:
@@ -852,21 +862,21 @@ def plot_rdc_policies(df: pd.DataFrame, out_dir: Path) -> None:
 def burst_losses(bd: pd.DataFrame) -> list[str]:
     """バースト長の比較に使う損失条件（損失率の順、同じ損失率ではバースト長の順。Bernoulli は先頭）。
 
-    Gilbert-Elliott にバースト長が 2 つ以上ある損失率だけを使う。無ければ空。
+    Gilbert にバースト長が 2 つ以上ある損失率だけを使う。無ければ空。
     """
     if bd.empty:
         return []
     bd = with_loss_family(bd)
-    ge = bd[(bd.loss_model == "gilbert_elliott") & (bd.loss_p > 0) & bd.burst_len.notna()]
+    ge = bd[(bd.loss_model == "gilbert") & (bd.loss_p > 0) & bd.burst_len.notna()]
     ps = [p for p, g in ge.groupby("loss_p") if g.burst_len.nunique() >= 2]
-    t = bd[bd.loss_p.isin(ps) & bd.loss_model.isin(["bernoulli", "gilbert_elliott"])]
+    t = bd[bd.loss_p.isin(ps) & bd.loss_model.isin(["bernoulli", "gilbert"])]
     t = t.assign(bx=burst_axis(t))[["loss", "loss_p", "bx"]].drop_duplicates("loss")
     return t.sort_values(["loss_p", "bx"])["loss"].tolist()
 
 
 def burst_axis(df: pd.DataFrame) -> pd.Series:
-    """バースト長の軸の値。Gilbert-Elliott は平均バースト長 L、Bernoulli（独立なロス）は 1（GE の L=1 とは重なるので、L は 2 以上で使う）。"""
-    return df.burst_len.where(df.loss_model == "gilbert_elliott", 1.0)
+    """バースト長の軸の値。Gilbert は平均バースト長 L、Bernoulli（独立なロス）は 1（Gilbert の L=1 とは重なるので、L は 2 以上で使う）。"""
+    return df.burst_len.where(df.loss_model == "gilbert", 1.0)
 
 
 def burst_sections(bd: pd.DataFrame) -> list[str]:
@@ -876,7 +886,7 @@ def burst_sections(bd: pd.DataFrame) -> list[str]:
         return []
     cols = [s for s in SCHEMES if s in set(bd.scheme)]
     return [f"## バースト長ごとの BD-rate / BD-accuracy（{ANCHOR} を基準、条件平均）", "",
-            "同じ損失率で、Bernoulli（独立なロス）と Gilbert-Elliott の平均バースト長 L を並べる。"
+            "同じ損失率で、Bernoulli（独立なロス）と単純 Gilbert の平均バースト長 L を並べる。"
             "括弧は（計算できた条件の数/条件の数）。各行で最も良い値を太字にする。"
             "図は burst_length.png（同じ平均）。平均は計算できた条件だけで取るので、件数が行によって違うときは、"
             "平均した条件の組が違うことに注意（BD-rate は損失率が高いと件数が減りやすい）。", "",

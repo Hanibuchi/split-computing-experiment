@@ -19,7 +19,7 @@
 #
 # 損失（13）:
 #   ロスなし、Bernoulli（独立）p = 0.01 / 0.05 / 0.1、
-#   単純 Gilbert モデル（バースト。実装名 gilbert_elliott）p = 0.01 / 0.05 / 0.1 × 平均バースト長 L = 2 / 3 / 4 パケット。
+#   単純 Gilbert モデル（バースト。name: gilbert）p = 0.01 / 0.05 / 0.1 × 平均バースト長 L = 2 / 3 / 4 パケット。
 #   単純 Gilbert モデル: Good / Bad の 2 状態で、Good では落ちず Bad では必ず落ちる（パラメータは p と L の 2 つ）。
 #   平均バースト長の値を 1 つに決める根拠に頼らないよう、L を振って結論が L によらないかを見る（感度分析）。
 #   損失・シードの組は 1（no_loss）+ 12 条件 × 3 シード = 37 通り
@@ -53,12 +53,12 @@ losses:
   - {name: bernoulli, p: 0.01}
   - {name: bernoulli, p: 0.05}
   - {name: bernoulli, p: 0.1}
-  - {name: gilbert_elliott, p: 0.01, burst_len: 2}
-  - {name: gilbert_elliott, p: 0.05, burst_len: 2}
-  - {name: gilbert_elliott, p: 0.1, burst_len: 2}
-  - {name: gilbert_elliott, p: 0.01, burst_len: 3}
-  - {name: gilbert_elliott, p: 0.05, burst_len: 3}
-  - {name: gilbert_elliott, p: 0.1, burst_len: 3}
-  - {name: gilbert_elliott, p: 0.01, burst_len: 4}
-  - {name: gilbert_elliott, p: 0.05, burst_len: 4}
-  - {name: gilbert_elliott, p: 0.1, burst_len: 4}
+  - {name: gilbert, p: 0.01, burst_len: 2}
+  - {name: gilbert, p: 0.05, burst_len: 2}
+  - {name: gilbert, p: 0.1, burst_len: 2}
+  - {name: gilbert, p: 0.01, burst_len: 3}
+  - {name: gilbert, p: 0.05, burst_len: 3}
+  - {name: gilbert, p: 0.1, burst_len: 3}
+  - {name: gilbert, p: 0.01, burst_len: 4}
+  - {name: gilbert, p: 0.05, burst_len: 4}
+  - {name: gilbert, p: 0.1, burst_len: 4}

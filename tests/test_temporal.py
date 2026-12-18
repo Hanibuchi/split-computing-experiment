@@ -589,8 +589,8 @@ def _burst_lengths(lost):
     return lengths
 
 
-def test_gilbert_elliott_rate_and_burst():
-    m = build_loss_model(LossConfig("gilbert_elliott", p=0.05, burst_len=4), seed=0)
+def test_gilbert_rate_and_burst():
+    m = build_loss_model(LossConfig("gilbert", p=0.05, burst_len=4), seed=0)
     lost = np.concatenate([m.drop(100) for _ in range(2000)])
     assert abs(lost.mean() - 0.05) < 0.01
     assert abs(np.mean(_burst_lengths(lost)) - 4) < 0.4
@@ -604,9 +604,31 @@ def test_frame_loss_is_all_or_nothing():
 
 
 def test_loss_model_is_reproducible():
-    a = build_loss_model(LossConfig("gilbert_elliott", p=0.1), seed=3).drop(1000)
-    b = build_loss_model(LossConfig("gilbert_elliott", p=0.1), seed=3).drop(1000)
+    a = build_loss_model(LossConfig("gilbert", p=0.1), seed=3).drop(1000)
+    b = build_loss_model(LossConfig("gilbert", p=0.1), seed=3).drop(1000)
     np.testing.assert_array_equal(a, b)
+
+
+def test_gilbert_legacy_name():
+    """以前の名前 gilbert_elliott は gilbert と同じロス列を出し、表示名は以前のまま（古い実行の --resume で混ざらない）。"""
+    old = LossConfig("gilbert_elliott", p=0.1, burst_len=3)
+    new = LossConfig("gilbert", p=0.1, burst_len=3)
+    np.testing.assert_array_equal(build_loss_model(old, seed=5).drop(1000), build_loss_model(new, seed=5).drop(1000))
+    assert new.display_name() == "gilbert(p=0.1,L=3)"
+    assert old.display_name() == "gilbert_elliott(p=0.1,L=3)"
+
+
+def test_plot_reads_legacy_gilbert_name():
+    """plot は以前の名前 gilbert_elliott の結果を gilbert として読む（新しい結果と同じ系列になる）。"""
+    import pandas as pd
+
+    plot = _load_script("packet_loss_plot")
+    df = pd.DataFrame({"loss": ["no_loss", "gilbert_elliott(p=0.1,L=4)", "gilbert(p=0.1,L=4)"],
+                       "loss_model": ["bernoulli", "gilbert_elliott", "gilbert"], "loss_p": [0.0, 0.1, 0.1]})
+    df = plot.with_loss_family(plot.upgrade_legacy_loss_columns(df))
+    assert list(df.loss) == ["no_loss", "gilbert(p=0.1,L=4)", "gilbert(p=0.1,L=4)"]
+    assert list(df.loss_family) == ["bernoulli", "gilbert(L=4)", "gilbert(L=4)"]
+    assert plot.short_loss("gilbert(p=0.1,L=4)") == "Gil(p=0.1,L=4)"
 
 
 # --- data パッケージ -----------------------------------------------------------
@@ -1030,7 +1052,7 @@ def test_encode_once_matches_reference(interleave):
     losses = [
         LossConfig("bernoulli", 0.0),
         LossConfig("bernoulli", 0.1),
-        LossConfig("gilbert_elliott", 0.1, burst_len=3),
+        LossConfig("gilbert", 0.1, burst_len=3),
         LossConfig("frame", 0.2),
     ]
     # MTU を小さくして 1 フレームを複数パケットに分ける
@@ -1092,7 +1114,7 @@ def test_rdc_clip_matches_dpcm_without_loss_and_helps_with_loss():
     assert b.nacks > 0 and a.nacks == 0
     assert b.mse < a.mse
     # NACK を受ける前のフレームでフィードバックなしの符号化を使い回しても、結果は完全に一致する
-    for loss_cfg in (no_loss, lossy, LossConfig("gilbert_elliott", 0.2, burst_len=3)):
+    for loss_cfg in (no_loss, lossy, LossConfig("gilbert", 0.2, burst_len=3)):
         c, d = run(rdc, loss_cfg), run(rdc, loss_cfg, reuse=True)
         for k, v in vars(c).items():
             got = vars(d)[k]
@@ -1163,8 +1185,8 @@ def _parallel_setup():
     losses = [
         LossConfig("bernoulli", 0.0),
         LossConfig("bernoulli", 0.1),
-        LossConfig("gilbert_elliott", 0.1, burst_len=3),
-        LossConfig("gilbert_elliott", 0.3, burst_len=3),
+        LossConfig("gilbert", 0.1, burst_len=3),
+        LossConfig("gilbert", 0.3, burst_len=3),
     ]
     cfg = PacketLossConfig(schemes=schemes, bits=[2, 4], gop=5, mtu=60, losses=losses, seeds=[0, 1])
     conditions = [(l, s) for l in losses for s in (cfg.seeds if l.p > 0 else cfg.seeds[:1])]
@@ -1448,8 +1470,8 @@ def test_plot_bd_sections_layout():
 
     plot = _load_script("packet_loss_plot")
     bd = pd.DataFrame({
-        "model": ["A", "A", "B"], "loss": ["no_loss", "gilbert_elliott(p=0.1,L=4)", "no_loss"],
-        "loss_model": ["bernoulli", "gilbert_elliott", "bernoulli"], "loss_p": [0.0, 0.1, 0.0],
+        "model": ["A", "A", "B"], "loss": ["no_loss", "gilbert(p=0.1,L=4)", "no_loss"],
+        "loss_model": ["bernoulli", "gilbert", "bernoulli"], "loss_p": [0.0, 0.1, 0.0],
         "scheme": ["F+Sym"] * 3, "num_points": [4] * 3, "bd_rate": [10.0, np.nan, 30.0], "bd_accuracy": [-1.0, -2.0, -3.0],
     })
     bd["model"] = pd.Categorical(bd["model"], categories=["A", "B"], ordered=True)
@@ -1463,13 +1485,13 @@ def test_plot_bd_sections_layout():
 
 
 def _burst_results():
-    """Bernoulli と GE（L = 2 / 8）の p = 0.05、ロスなしの合成結果（D+DZ と F+Sym、ビット数 3 点）。"""
+    """Bernoulli と Gilbert（L = 2 / 8）の p = 0.05、ロスなしの合成結果（D+DZ と F+Sym、ビット数 3 点）。"""
     import pandas as pd
 
     rows = []
     for loss, model, p, burst in [("no_loss", "bernoulli", 0.0, None), ("bernoulli(p=0.05)", "bernoulli", 0.05, None),
-                                  ("gilbert_elliott(p=0.05,L=2)", "gilbert_elliott", 0.05, 2.0),
-                                  ("gilbert_elliott(p=0.05,L=8)", "gilbert_elliott", 0.05, 8.0)]:
+                                  ("gilbert(p=0.05,L=2)", "gilbert", 0.05, 2.0),
+                                  ("gilbert(p=0.05,L=8)", "gilbert", 0.05, 8.0)]:
         for scheme, scale in [("D+DZ", 1.0), ("F+Sym", 2.0 if burst != 8.0 else 1.5)]:
             for bits, r, a in [(2, 10.0, 0.5), (4, 20.0, 0.7), (8, 40.0, 0.8)]:
                 rows.append({"model": "resnet50", "split_point": "layer2", "scheme": scheme, "bits": bits, "loss": loss,
@@ -1479,35 +1501,35 @@ def _burst_results():
 
 
 def test_plot_loss_families():
-    """損失の系列は Bernoulli → GE（L の小さい順）。burst_len 列が無い結果は loss の名前から L を読む。"""
+    """損失の系列は Bernoulli → Gilbert（L の小さい順）。burst_len 列が無い結果は loss の名前から L を読む。"""
     plot = _load_script("packet_loss_plot")
     df = plot.with_loss_family(_burst_results())
-    assert plot.loss_families(df) == ["bernoulli", "gilbert_elliott(L=2)", "gilbert_elliott(L=8)"]
-    assert plot.family_label("gilbert_elliott(L=8)") == "Gilbert-Elliott (L=8)"
-    assert plot.family_slug("gilbert_elliott(L=8)") == "gilbert_elliott_L8" and plot.family_slug("bernoulli") == "bernoulli"
+    assert plot.loss_families(df) == ["bernoulli", "gilbert(L=2)", "gilbert(L=8)"]
+    assert plot.family_label("gilbert(L=8)") == "Gilbert (L=8)"
+    assert plot.family_slug("gilbert(L=8)") == "gilbert_L8" and plot.family_slug("bernoulli") == "bernoulli"
     old = plot.with_loss_family(_burst_results().drop(columns="burst_len"))
     assert (old.loss_family == df.loss_family).all()
-    assert plot.loss_order(df) == ["no_loss", "bernoulli(p=0.05)", "gilbert_elliott(p=0.05,L=2)", "gilbert_elliott(p=0.05,L=8)"]
+    assert plot.loss_order(df) == ["no_loss", "bernoulli(p=0.05)", "gilbert(p=0.05,L=2)", "gilbert(p=0.05,L=8)"]
 
 
 def test_plot_bd_by_burst_length(tmp_path):
-    """同じ p で L の違う GE は、BD の表で別の系列になり、バースト長の表と図が出る。"""
+    """同じ p で L の違う Gilbert は、BD の表で別の系列になり、バースト長の表と図が出る。"""
     plot = _load_script("packet_loss_plot")
     df = plot.label_conditions(plot.with_loss_family(_burst_results()))
     bd = plot.bd_table(df)
-    assert set(bd.loss_family) == {"bernoulli", "gilbert_elliott(L=2)", "gilbert_elliott(L=8)"}
+    assert set(bd.loss_family) == {"bernoulli", "gilbert(L=2)", "gilbert(L=8)"}
     text = "\n".join(plot.bd_sections(bd))
-    assert "### Gilbert-Elliott (L=2)" in text and "### Gilbert-Elliott (L=8)" in text
-    assert plot.burst_losses(bd) == ["bernoulli(p=0.05)", "gilbert_elliott(p=0.05,L=2)", "gilbert_elliott(p=0.05,L=8)"]
+    assert "### Gilbert (L=2)" in text and "### Gilbert (L=8)" in text
+    assert plot.burst_losses(bd) == ["bernoulli(p=0.05)", "gilbert(p=0.05,L=2)", "gilbert(p=0.05,L=8)"]
     burst = "\n".join(plot.burst_sections(bd))
-    assert "バースト長ごと" in burst and "| gilbert_elliott(p=0.05,L=8) | **+50.0** (1/1) |" in burst
+    assert "バースト長ごと" in burst and "| gilbert(p=0.05,L=8) | **+50.0** (1/1) |" in burst
     plot.plot_burst_length(bd, tmp_path)
     assert (tmp_path / "burst_length.png").exists()
-    # GE の L が 1 つだけなら、バースト長の表と図は出さない
-    one = bd[bd.loss != "gilbert_elliott(p=0.05,L=8)"]
+    # Gilbert の L が 1 つだけなら、バースト長の表と図は出さない
+    one = bd[bd.loss != "gilbert(p=0.05,L=8)"]
     assert plot.burst_losses(one) == [] and plot.burst_sections(one) == []
     # 一致率の図・D+DZ − F+Sym の表も系列ごと
     plot.plot_agreement_vs_loss(df.assign(agreement_ci95=0.0), tmp_path)
-    assert (tmp_path / "agreement_vs_loss_gilbert_elliott_L8.png").exists()
+    assert (tmp_path / "agreement_vs_loss_gilbert_L8.png").exists()
     assert list(plot.crossover_table(plot.dpcm_minus_fd(df)).columns) == [
-        "Bernoulli", "Gilbert-Elliott (L=2)", "Gilbert-Elliott (L=8)"]
+        "Bernoulli", "Gilbert (L=2)", "Gilbert (L=8)"]
