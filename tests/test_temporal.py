@@ -1464,6 +1464,40 @@ def test_plot_bd_table():
     assert plot.bd_table(df[df.scheme != "D+DZ"]).empty
 
 
+def test_plot_agreement_side_and_bd_summary(tmp_path):
+    """一致率の範囲が基準と重ならない向き（side）、95% 信頼区間、条件平均のまとめの表と図。"""
+    import pandas as pd
+
+    plot = _load_script("packet_loss_plot")
+    rate = np.array([10.0, 20.0, 40.0])
+    assert plot.agreement_side(rate, [0.5, 0.6, 0.62], rate, [0.7, 0.8, 0.9]) == "above"  # 2 bit でも基準の最高より上
+    assert plot.agreement_side(rate, [0.7, 0.8, 0.9], rate, [0.5, 0.6, 0.62]) == "below"
+    assert plot.agreement_side(rate, [0.5, 0.7, 0.8], rate, [0.6, 0.75, 0.85]) == ""
+    assert np.isnan(plot.ci95(pd.Series([1.0])))
+    assert plot.ci95(pd.Series([1.0, 3.0])) == pytest.approx(12.706 * np.sqrt(2) / np.sqrt(2))
+
+    rows = []
+    for split, shift in [("layer2", 0.0), ("layer3", 0.02)]:
+        for loss, p in [("no_loss", 0.0), ("bernoulli(p=0.05)", 0.05)]:
+            for scheme, rs, top in [("D+DZ", 1.0, 0.0), ("RDC", 1.1, 0.3 if p else 0.0)]:
+                for bits, r, a in [(2, 10.0, 0.5), (4, 20.0, 0.6), (8, 40.0, 0.62)]:
+                    rows.append({"model": "resnet50", "split_point": split, "feature_shape": "8x4x4", "scheme": scheme,
+                                 "bits": bits, "loss": loss, "loss_model": "bernoulli", "loss_p": p,
+                                 "rate_kb_per_frame": r * rs, "agreement": a + top + shift})
+    df = plot.label_conditions(pd.DataFrame(rows))
+    df["num_elements"] = 128
+    bd = plot.bd_table(df)
+    lossy = bd[bd.loss_p > 0]
+    assert lossy.bd_rate.isna().all() and (lossy.side == "above").all()  # RDC が全域で上 → BD-rate は空欄
+    assert lossy.bd_agreement.notna().all()
+    plot.write_bd_summary(bd, tmp_path / "bd_summary.md")
+    text = (tmp_path / "bd_summary.md").read_text(encoding="utf-8")
+    assert "BD-agreement" in text and "| no_loss |" in text and "– (0/2) ↑2" in text
+    plot.plot_bd_summary(bd, tmp_path)
+    plot.plot_rate_vs_agreement_mean(df, tmp_path)
+    assert (tmp_path / "bd_summary.png").exists() and (tmp_path / "rate_vs_agreement_mean.png").exists()
+
+
 def test_plot_bd_sections_layout():
     """損失モデルの表は、ロスありの損失モデルごとに 1 つ（ロスなしの表が別に重複しない）。全 NaN の行も残る。"""
     import pandas as pd
