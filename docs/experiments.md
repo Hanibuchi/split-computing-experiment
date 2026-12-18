@@ -874,6 +874,7 @@ CONFIG=configs/packet_loss_ucf101_fec.yaml sbatch --array=0-1 scripts/slurm/pack
 ### RDC の比較手法: GoP 短縮・ARQ・H.264（D+DZ+G10 / G5、D+DZ+ARQ1 / ARQ、H264）
 
 提案手法 RDC と比べるための、よく知られたロス対策です。どれも `configs/packet_loss_ucf101.yaml` の `schemes` に入っています。
+関連研究のうち SI-NR（tail の再学習が前提）と ETR（遅延のモデルが前提）は比較に入れていません。理由は [rdc.md の「比較に入れていない手法」](rdc.md#比較に入れていない手法) を参照。
 
 | 方式 | 何をするか | 設定 | ロスなしの代償 |
 |---|---|---|---|
