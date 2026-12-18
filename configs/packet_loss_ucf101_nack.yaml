@@ -56,6 +56,9 @@ targets:
 #             隣の点との差分なので、bits が 2 / 4 / 6 / 8 のこの設定と 2 / 4 / 8 の nack_rdo では校正値が違う。違う bits で
 #             測った校正値だと packet_loss_sweep.py が開始前に止まる）:
 #               python scripts/nack_calibrate.py --config configs/packet_loss_ucf101_nack.yaml
+#   RDC+RDO-D: rdo_d。RDC+RDO の校正なし版。一致率ではなく特徴の誤差で得を測り、交換レート λ = −d ln R / dD も受け取った
+#             フレームを 1 bit 粗く量子化し直してその場で求める（事前の測定もデータも要らない。モデルの性質は、一致率が誤差の
+#             出どころによらず特徴の誤差の合計で決まるという仮定のもとで打ち消し合う）
 schemes:
   - {name: D+DZ, scheme: dpcm, p_quant: dz}                                                  # BD の基準（NACK なし）
   - {name: RDC, scheme: dpcm, p_quant: dz, rdc: true, nack: any}
@@ -80,6 +83,7 @@ schemes:
   - {name: RDC+RDO, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_calibration: runs/nack_calibration}
   - {name: RDC+RDO50, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_threshold: 0.5, nack_calibration: runs/nack_calibration}
   - {name: RDC+RDO200, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_threshold: 2.0, nack_calibration: runs/nack_calibration}
+  - {name: RDC+RDO-D, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo_d}
 
 losses:
   - {name: bernoulli, p: 0.0, label: no_loss}

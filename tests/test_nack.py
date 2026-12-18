@@ -573,7 +573,7 @@ def test_nack_rdo_config():
     configs = Path(__file__).resolve().parents[1] / "configs"
     cfg = load_config(PacketLossConfig, configs / "packet_loss_ucf101_nack_rdo.yaml")
     base = load_config(PacketLossConfig, configs / "packet_loss_ucf101_nack.yaml")
-    assert [s.name for s in cfg.schemes] == ["D+DZ", "RDC", "RDC+F5", "RDC+F10", "RDC+RDO", "RDC+RDO50", "RDC+RDO200"]
+    assert [s.name for s in cfg.schemes] == ["D+DZ", "RDC", "RDC+F5", "RDC+F10", "RDC+RDO", "RDC+RDO50", "RDC+RDO200", "RDC+RDO-D"]
     assert [s.nack_threshold for s in cfg.schemes if s.nack == "rdo"] == [None, 0.5, 2.0]
     assert cfg.bits == [2, 4, 8] and cfg.targets == base.targets and cfg.seeds == base.seeds
     sweep = _load_sweep()
@@ -601,3 +601,135 @@ def test_rdo_intra_cost_is_a_fixed_point():
                     if 0 < pi < PI_INTRA_MAX - 1e-6:
                         assert p._renack_prob(max(pi - 1e-4, 0), horizon, k) >= pi - 1e-4
                         assert p._renack_prob(min(pi + 1e-4, PI_INTRA_MAX), horizon, k) <= pi + 1e-4
+
+
+# --- rdo_d（校正なし版） ----------------------------------------------------------------------
+
+
+def _online(t, kind="P", ref=None, k=10, lost=0, frac=None, damage=0.0, nbytes=1000, rate=1000.0, coarse=600.0,
+            cerr=0.01, hold=0.05, gap_rate=None):
+    r = _report(t, kind, ref, k, lost, frac, damage)
+    r.num_bytes, r.rate_bits, r.coarse_bits, r.coarse_error, r.hold_ratio = nbytes, rate, coarse, cerr, hold
+    r.gap_rate = gap_rate or (lambda g: 1.0 + 0.1 * (g - 1))
+    return r
+
+
+def test_rdo_d_needs_no_calibration():
+    p = build_nack_policy("rdo_d")
+    assert p.needs_damage and p.needs_online_stats and p.threshold == 1.0
+
+
+def test_rdo_d_lambda_from_coarse_quantization():
+    """λ は GoP 1 個分（I 1 枚 + P K−1 枚）の構成で ln(R(q)/R(2q)) / 1 フレームあたりの ΔD。threshold を掛ける。
+
+    P フレームがまだ無ければ I フレームだけ。GoP の中の位置（それまでに受けた P フレームの数）によらない。
+    """
+    p = build_nack_policy("rdo_d", threshold=2.0, gop=10)
+    assert p.lam == 0.0
+    p.should_nack(_online(0, "I", rate=1000.0, coarse=500.0, cerr=0.02, nbytes=3000))
+    assert p.lam == pytest.approx(2.0 * math.log(2) / 0.02)
+    p.should_nack(_online(1, rate=200.0, coarse=100.0, cerr=0.04))
+    want = 2.0 * math.log((1000 + 9 * 200) / (500 + 9 * 100)) / ((0.02 + 9 * 0.04) / 10)
+    assert p.lam == pytest.approx(want)
+    for t in range(2, 8):
+        p.should_nack(_online(t, rate=200.0, coarse=100.0, cerr=0.04))
+    assert p.lam == pytest.approx(want)  # 同じ P フレームが続けば変わらない
+    assert p._mean_rate() == pytest.approx((3000 + 9 * 1000) / 10)
+
+
+def test_rdo_d_compares_error_and_rate():
+    """欠けた誤差が大きく参照し直す損が小さければ NACK、誤差が小さければ許容、GoP の終わり際も許容する。"""
+    def run(damage, t_last=1):
+        p = build_nack_policy("rdo_d")
+        p.should_nack(_online(0, "I", nbytes=3000))
+        for t in range(1, t_last):
+            p.should_nack(_online(t))
+        return p.should_nack(_online(t_last, lost=5, frac=0.5, damage=damage))
+
+    # λ = ln(1000/600)/0.01 ≈ 51。得 ≈ λ·28·damage、損 ≈ 0.1·R_P/R̄（参照の距離 2）
+    assert run(0.05)
+    assert not run(1e-5)
+    assert not run(0.05, t_last=29)
+
+
+def test_rdo_d_first_frame_uses_its_own_rate():
+    """クリップの最初の I フレーム: P フレームの送信量は 0、平均はそのフレーム自身とみなす（損 = 1/(1 − π_I)）。"""
+    p = build_nack_policy("rdo_d")
+    assert p.should_nack(_online(0, "I", k=100, lost=50, frac=0.5, damage=0.5, nbytes=3000))
+    p = build_nack_policy("rdo_d")
+    assert not p.should_nack(_online(0, "I", k=100, lost=1, frac=0.01, damage=1e-6, nbytes=3000))
+
+
+def test_rdc_recon_with_rdo_d():
+    """rdo_d: ロスなしでは元の符号化と同じ。λ の倍率が極端に小さければ NACK しない、大きければ NACK する。
+
+    特徴はランダムウォークにする（遠いフレームほど差が大きく、参照し直すと送信量が増える）。フレームごとに独立なノイズだと
+    参照し直す損が 0 と見積もられ、λ がどれだけ小さくても得があれば NACK する（それは正しい動き）。
+    """
+    sweep = _load_sweep()
+    torch.manual_seed(0)
+    feats = torch.randn(64, 28, 28) + torch.cumsum(0.05 * torch.randn(30, 64, 28, 28), 0)
+    plain = _run(sweep, feats, p=0.0)
+    assert _run(sweep, feats, p=0.0, nack="rdo_d").bytes == plain.bytes
+    assert _run(sweep, feats, nack="rdo_d", nack_threshold=1e-9).nacks == 0
+    assert _run(sweep, feats, nack="rdo_d", nack_threshold=1e9).nacks > 0
+
+
+def test_online_stats_estimates_coarse_quantization():
+    """_online_stats: 1 bit 粗くすると送信量が減って誤差が増える。直前との差の比・距離ごとの送信量の比も入る。"""
+    sweep = _load_sweep()
+    torch.manual_seed(0)
+    base = torch.randn(64, 28, 28)
+    feats = base + torch.cumsum(0.05 * torch.randn(6, 64, 28, 28), 0)  # ランダムウォーク: 遠いフレームほど差が大きい
+    cfg = PacketLossConfig()
+    sc = TemporalSchemeConfig(name="x", rdc=True, nack="rdo_d")
+    enc = sweep.make_encoder(cfg, sc, 4, rdc=True)
+    dec = TemporalDecoder(cfg.concealment)
+    recon = torch.empty_like(feats)
+    for t in range(6):
+        frame = enc.encode(feats[t])
+        layout, _ = sweep._layout_cached(frame.idx, 4, cfg, None)
+        recon[t] = dec.decode(frame)
+        r = FrameReport(t, frame.kind, frame.ref, layout.num_packets, 0)
+        sweep._online_stats(r, frame, None, layout, recon, t, enc, sc, 4)
+        assert r.num_bytes == layout.bytes
+        # P フレームの小さな差分は、2q にすると dead-zone で全て 0 になりうる（エントロピー 0）
+        assert r.rate_bits > r.coarse_bits >= 0 and r.coarse_error > 0
+        assert (r.hold_ratio >= 0) == (t > 0)
+        if t >= 1:
+            assert r.gap_rate(1) == 1.0 and r.gap_rate(t + 2) >= r.gap_rate(t) > 1.0 - 1e-9  # 遠いフレームとの差ほど大きい
+        if t >= 2:
+            assert r.gap_rate(2) > 1.0  # 参照し直す先が GoP 先頭（距離 2）でも、損を 0 にしない
+
+
+def test_bin_dither_stays_in_quantizer_bins():
+    """ゆらぎを足した「本来の値」は、同じ q で量子化し直すと元のインデックスに戻る（sym / dz とも）。sym の誤差は約 q²/12。"""
+    sweep = _load_sweep()
+    from splitcomp.temporal.quantize import dequantize, quantize
+
+    torch.manual_seed(0)
+    x = torch.randn(20000) * 3
+    for mode in ("sym", "dz"):
+        idx, q = quantize(x, 8, mode, step=0.5)
+        inner = idx.abs() < 100  # 飽和したビン（端）は開いているので除く
+        offset = sweep._bin_dither(idx, q, mode, torch.Generator().manual_seed(0))
+        again, _ = quantize(dequantize(idx, q) + offset, 8, mode, step=q)
+        assert torch.equal(again[inner], idx[inner])
+        if mode == "sym":
+            assert offset.pow(2).mean().item() == pytest.approx(q * q / 12, rel=0.05)
+
+
+def test_validate_rdo_d_schemes():
+    sweep = _load_sweep()
+
+    def check(cfg_kw=None, **kw):
+        sweep.validate_schemes(PacketLossConfig(schemes=[TemporalSchemeConfig(name="X", **kw)], **(cfg_kw or {})))
+
+    check(rdc=True, nack="rdo_d")
+    for bad in (dict(rdc=True, nack="rdo_d", streams=2), dict(rdc=True, nack="rdo_d", rdc_fallback="ref"),
+                dict(rdc=True, nack="rdo_d", nack_threshold=0), dict(rdc=True, nack="rdo_d", nack_calibration="c")):
+        with pytest.raises(SystemExit):
+            check(**bad)
+    for cfg_kw in ({"concealment": "zero"}, {"shuffle": False}):
+        with pytest.raises(SystemExit):
+            check(cfg_kw, rdc=True, nack="rdo_d")

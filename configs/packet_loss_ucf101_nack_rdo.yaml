@@ -9,9 +9,13 @@
 #     RDC+RDO は、NACK したときの「精度の得」と「送信量の損」を BD-rate の交換レート μ（ロスなしの R–A 曲線の傾き）で比べて決める。
 #     得は「欠けたずれ e と一致率の低下 δ(e)」、損は「参照の距離ごとの送信量 ρ(g)」で見積もり、どちらもモデル × ビット数ごとに
 #     オフラインで測った校正値を使う。ロス率はその場で推定した p̂ として、これから足されるずれと、送り直した I フレームがまた欠ける確率に入る。
+#     RDC+RDO-D は校正なし版。一致率ではなく特徴の誤差で得を測り、交換レート λ = −d ln R / dD も受け取ったフレームから
+#     その場で求める（事前の測定もデータも要らず、再学習も校正も不要という利点を保てる）。一致率が誤差の出どころ（量子化か欠けか）に
+#     よらず特徴の誤差の合計で決まるなら、モデルの性質が打ち消し合うので RDC+RDO と同じ判断になるはず。
 #     ロス率ごとに調整する変数が無いので、
 #       1. RDC+RDO がどのロス率・モデルでも、その条件で一番良い F（後知恵の最良）に近いか
 #       2. 交換レートの倍率（RDO50 = μ×0.5 / RDO200 = μ×2）を変えても 1 倍が最良か（= 倍率もロス率に依存しないか）
+#       3. 校正なしの RDC+RDO-D が RDC+RDO にどれだけ近いか（近ければ校正は要らない。離れていれば、モデルの感度 δ(e) が効いている）
 #     を確かめる。
 #
 #   手順（校正が先。校正値が無いと止まる）:
@@ -23,7 +27,8 @@
 #          CONFIG=configs/packet_loss_ucf101_nack_rdo.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch
 #   校正のビット数は、この設定の bits（2 / 4 / 8）。μ はビット数の隣の点との差分なので、bits を変えたら校正し直す。
 #
-#   実行時間: 「RDC 系の方式数 × ビット数 × ロスあり条件の数」にほぼ比例する。6 × 3 × 5 = 90 で、nack_tune（72）の約 1.25 倍。
+#   実行時間: 「RDC 系の方式数 × ビット数 × ロスあり条件の数」にほぼ比例する。7 × 3 × 5 = 105 で、nack_tune（72）の約 1.5 倍。
+#     RDC+RDO-D はフレームごとに 1 bit 粗い量子化とエントロピーの計算が増えるので、ほかの RDC 系より少し重い。
 #   結果を見るときの注意: ビット数が nack と違うので、BD 値は nack の結果とは直接比べず、この実行の中で比べる。
 # =====================================================================
 
@@ -39,6 +44,7 @@ schemes:
   - {name: RDC+RDO, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_calibration: runs/nack_calibration}
   - {name: RDC+RDO50, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_threshold: 0.5, nack_calibration: runs/nack_calibration}
   - {name: RDC+RDO200, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_threshold: 2.0, nack_calibration: runs/nack_calibration}
+  - {name: RDC+RDO-D, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo_d}                    # 校正なし版
 
 bits: [2, 4, 8]
 
