@@ -192,7 +192,11 @@ class TemporalSchemeConfig:
     #: クラウドが壊れたフレームの番号だけを NACK で返し、端末はクラウド側で壊れていないフレームを参照して符号化する
     #: （例: RDC / RDC3）。fd では使わない。
     rdc: bool = False
-    #: RDC の NACK が端末に届くまでのフレーム数 d（フレーム t の NACK は t + d を符号化する前に届く。1 以上）。
+    #: SDC（Synchronized Delta Coding。動画符号化のエラートラッキングを中間特徴の DPCM に応用したもの）。クラウドは
+    #: パケットが落ちたフレームについて落ちたパケットのビット列を返し、端末はクラウドの復号を再現して、クラウドが実際に持つ f̂ との
+    #: 差分で P フレームを送る（例: SDC / SDC3）。dpcm だけで使え、rdc / restorer / arq / codec とは併用できない。
+    sync: bool = False
+    #: RDC の NACK・SDC のロス報告が端末に届くまでのフレーム数 d（フレーム t の分は t + d を符号化する前に届く。1 以上）。
     feedback_delay: int = 1
     #: RDC でクラウドが NACK を返す条件（splitcomp.temporal.nack）。"any"（1 パケットでも落ちたら。元の RDC）/ "keep_i" /
     #: "count" / "frame" / "chain" / "estimate" / "excess" / "damage" / "quantile"（例: RDC+KI / RDC+C5 / RDC+Q50）。
