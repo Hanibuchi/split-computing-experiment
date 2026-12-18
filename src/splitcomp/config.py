@@ -199,7 +199,7 @@ class TemporalSchemeConfig:
     #: RDC の NACK・SDC のロス報告が端末に届くまでのフレーム数 d（フレーム t の分は t + d を符号化する前に届く。1 以上）。
     feedback_delay: int = 1
     #: RDC でクラウドが NACK を返す条件（splitcomp.temporal.nack）。"any"（1 パケットでも落ちたら。元の RDC）/ "keep_i" /
-    #: "count" / "frame" / "chain" / "estimate" / "excess" / "damage" / "quantile"（例: RDC+KI / RDC+C5 / RDC+Q50）。
+    #: "count" / "frame" / "chain" / "estimate" / "excess" / "damage" / "quantile" / "rdo"（例: RDC+KI / RDC+C5 / RDC+Q50 / RDC+RDO）。
     #: rdc: true のときだけ使う。
     nack: str = "any"
     #: NACK ポリシーのしきい値（意味はポリシーごと。None ならポリシーの既定値）。
@@ -207,6 +207,8 @@ class TemporalSchemeConfig:
     #: estimate / excess / quantile でパケット損失率を推定するフレーム数（クリップの最初の n フレーム）。None なら全フレームで
     #: 推定し続ける。"default" ならポリシーの既定（estimate / excess は 3、quantile は None）。
     nack_window: int | str | None = "default"
+    #: nack: rdo の校正値の JSON（scripts/nack_calibrate.py の出力。モデル（分割点）× ビット数ごとの値）。rdo でだけ使う。
+    nack_calibration: str | None = None
     #: RDC で参照できる無事なフレームが無いときの端末の振る舞い。"intra"（I フレームにする。元の RDC）/ "ref"（壊れていても
     #: 通常の参照先を参照する。例: RDC+NI）。
     rdc_fallback: str = "intra"
