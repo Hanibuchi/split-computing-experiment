@@ -17,6 +17,9 @@ NACK として返し（feedback_delay フレーム後に端末に届く）、端
 keep_i / count / frame / chain / estimate / excess / damage / quantile は少しのロスを許容する（例: RDC+KI / RDC+C5 / RDC+Q50。
 configs/packet_loss_ucf101_nack.yaml）。
 rdc_fallback: ref にすると、参照できる無事なフレームが無いときに I フレームにせず通常の参照先を参照する（例: RDC+NI）。
+方式に sync: true を指定すると SDC（Synchronized Delta Coding。動画符号化のエラートラッキングを応用）になる: クラウドは
+パケットが落ちたフレームについて落ちたパケットのビット列を返し（feedback_delay フレーム後に端末に届く）、端末はクラウドの復号を
+再現して、クラウドが実際に持つ f̂ との差分で P フレームを送る（例: SDC / SDC3。configs/packet_loss_ucf101_sdc.yaml）。
 方式に fec: r を指定すると FEC（パケット単位の消失訂正, Reed-Solomon 相当）になる: 各フレームのデータ k パケットに
 パリティ m = ceil(r·k) パケットを付けて送り、落ちた数が m 以下ならクラウドでフレーム全体を復元する（例: D+DZ+FEC10 / D+DZ+FEC25）。
 方式に arq: K を指定すると ARQ（落ちたパケットの再送）になる: 落ちたデータパケットだけを最大 K 回（-1 なら全て届くまで）送り直し、
@@ -142,6 +145,7 @@ from splitcomp.utils import format_table, resolve_device, set_seed
 class _Accumulator:
     """1 条件（方式 × ビット数 × 損失 × シード）の集計値。"""
 
+
     def __init__(self, gop: int):
         self.agree = 0
         self.frames = 0
@@ -152,6 +156,8 @@ class _Accumulator:
         self.entropy = 0.0
         #: RDC: クラウドが返した NACK の数（フィードバックの量）
         self.nacks = 0
+        #: フィードバックのバイト数（RDC の NACK は 1 つ 4 バイト、SDC のロス報告はヘッダ + パケット数ビット。ARQ の再送要求は数えない）
+        self.feedback_bytes = 0
         #: RDC: 参照できる無事なフレームが無く I フレームにした回数
         self.forced_intra = 0
         #: FEC: 送ったパリティのパケット数
@@ -205,8 +211,8 @@ def scheme_rates(cfg, scheme) -> list[int]:
     return list(scheme.qp) if scheme.codec else list(cfg.bits)
 
 
-def make_encoder(cfg, scheme, bits, rdc: bool = False) -> TemporalEncoder:
-    """方式の設定から端末側の符号化器を作る（rdc=True なら NACK を受けて参照を選ぶ）。"""
+def make_encoder(cfg, scheme, bits, rdc: bool = False, sync: bool = False) -> TemporalEncoder:
+    """方式の設定から端末側の符号化器を作る（rdc=True なら NACK を受けて参照を選ぶ、sync=True ならロス報告でクラウドの f̂ に合わせる）。"""
     return TemporalEncoder(
         scheme.scheme,
         bits,
@@ -218,6 +224,8 @@ def make_encoder(cfg, scheme, bits, rdc: bool = False) -> TemporalEncoder:
         p_step=scheme.p_step,
         p_step_scale=scheme.p_step_scale,
         rdc_fallback=scheme.rdc_fallback if rdc else "intra",
+        sync=sync,
+        concealment=cfg.concealment if sync else "hold",
     )
 
 
@@ -302,6 +310,7 @@ _COUNT_FIELDS = (
     "p_clamped",
     "p_frames",
     "p_bytes",
+    "feedback_bytes",
 )
 
 
@@ -475,8 +484,54 @@ def _rdc_recon(
         if policy.should_nack(report):
             arriving[t + scheme.feedback_delay].append(t)
             acc.nacks += 1
+            acc.feedback_bytes += RDC_NACK_BYTES
         entropies.append(entropy)
     acc.forced_intra += enc.forced_intra
+    return recon, entropies
+
+
+#: RDC の NACK 1 つのバイト数（壊れたフレームの番号 u32）
+RDC_NACK_BYTES = 4
+#: SDC のロス報告 1 つのヘッダのバイト数（フレーム番号 u32 + パケット数 u16）。本体はパケット数ビットのビット列
+SYNC_REPORT_HEADER = 6
+
+
+@torch.no_grad()
+def _sync_recon(
+    feats, cfg, scheme, bits, loss_cfg, seed, clip, acc: _Accumulator, encoded: EncodedClip | None = None, layout_cache: dict | None = None
+):
+    """SDC で 1 クリップを符号化・ロス・復号し、(復元した特徴, フレームごとのエントロピーの list) を返す（端末とクラウドの閉ループ）。
+
+    フレーム t でパケットが落ちると、クラウドは「どのパケットが落ちたか」を返し、端末はフレーム t + feedback_delay を
+    符号化する前に受け取って、クラウドの f̂ を再現し直す（:meth:`TemporalEncoder.report_loss`）。報告の数を nacks に、
+    大きさ（ヘッダ + パケット数ビット）を feedback_bytes に数える。フィードバック路ではロスは起きないとする。
+    損失の乱数の使い方と、encoded / layout_cache による高速化は :func:`rdc_clip` と同じ（結果は使い回さない場合と完全に一致する）。
+    """
+    T = feats.shape[0]
+    loss = build_loss_model(loss_cfg, _clip_seed(seed, clip))
+    enc = make_encoder(cfg, scheme, bits, sync=True)
+    dec = TemporalDecoder(cfg.concealment)
+    arriving: dict[int, list] = defaultdict(list)  # 端末に届くフレーム番号 → その時に届くロス報告 (フレーム番号, 届いたマスク)
+
+    recon = torch.empty_like(feats)
+    entropies = []
+    for t in range(T):
+        for s, mask in arriving.pop(t, []):
+            enc.report_loss(s, mask)
+        frame = enc.encode(feats[t])
+        if encoded is not None and not enc.diverged:
+            # まだロスの報告を受けていないので、フィードバックなしの符号化と同じフレーム
+            frame, layout, entropy = encoded.frames[t], encoded.layouts[t], encoded.entropy[t]
+        else:
+            layout, entropy = _layout_cached(frame.idx, bits, cfg, layout_cache)
+        lost = _transmit(layout, loss, scheme.fec, acc, frame, bits)
+        mask = received_mask(lost, layout.assign) if lost.any() else None
+        recon[t] = dec.decode(frame, mask)
+        if mask is not None:
+            arriving[t + scheme.feedback_delay].append((t, mask))
+            acc.nacks += 1
+            acc.feedback_bytes += SYNC_REPORT_HEADER + math.ceil(layout.num_packets / 8)
+        entropies.append(entropy)
     return recon, entropies
 
 
@@ -575,6 +630,7 @@ def _run_task(clip: int, scheme_index: int, bits: int, feats, ref_pred) -> list[
         encodings[enc_key] = encoded
 
     # RDC で NACK を受けた後のフレームのパケット分割を、損失条件の間で使い回す
+    # （SDC は報告を受けた後の量子化インデックスが損失条件ごとに違い、ほとんど当たらないので使わない）
     layout_cache = {} if scheme.rdc else None
     parts = []
     for loss_cfg, seed in w["conditions"]:
@@ -583,6 +639,8 @@ def _run_task(clip: int, scheme_index: int, bits: int, feats, ref_pred) -> list[
             recon, entropies = _codec_recon(encoded, feats, cfg, scheme, loss_cfg, seed, clip, part)
         elif scheme.rdc:
             recon, entropies = _rdc_recon(feats, cfg, scheme, bits, loss_cfg, seed, clip, part, restorer, encoded, layout_cache)
+        elif scheme.sync:
+            recon, entropies = _sync_recon(feats, cfg, scheme, bits, loss_cfg, seed, clip, part, encoded, layout_cache)
         else:
             recon, entropies = _decode_recon(encoded, feats, cfg, loss_cfg, seed, clip, part, restorer, scheme.fec, scheme.arq)
         parts.append((part, recon, entropies))
@@ -796,6 +854,11 @@ def validate_schemes(cfg: PacketLossConfig) -> None:
     if dup:  # 集計のキーが方式名なので、同じ名前があると結果が混ざる（旧名 RPS / PRS の読み替えで重なった場合も含む）
         raise SystemExit(f"方式名が重複しています: {dup}")
     for s in cfg.schemes:
+        if s.sync and (s.scheme != "dpcm" or s.rdc or s.restorer or s.arq or s.codec):
+            raise SystemExit(f"方式 {s.name}: sync（SDC）は scheme: dpcm だけで使え、rdc / restorer / arq / codec とは併用できません")
+        if s.sync and not 1 <= s.feedback_delay <= scheme_gop(cfg, s) + 1:
+            # 端末がクラウドの f̂ を再現する窓は前の GoP の先頭以降なので、それより古いフレームの報告は再現に反映できない
+            raise SystemExit(f"方式 {s.name}: SDC の feedback_delay は 1 以上、GoP + 1 以下にしてください: {s.feedback_delay}")
         if s.rdc and (s.scheme == "fd" or s.feedback_delay < 1):
             raise SystemExit(f"方式 {s.name}: rdc は fd 以外で、feedback_delay は 1 以上にしてください")
         if s.nack not in NACK_POLICIES:
@@ -965,7 +1028,7 @@ def main() -> None:
     # codec（H.264）の方式は、ビット数の代わりに方式の QP の一覧でループする
     tasks = [(si, bits) for si in range(len(cfg.schemes)) for bits in scheme_rates(cfg, cfg.schemes[si])]
     # 投入は重い RDC（損失条件ごとに符号化し直す）から先にする（待ち時間を減らすため。結果の順には影響しない）
-    submit_order = sorted(range(len(tasks)), key=lambda i: not cfg.schemes[tasks[i][0]].rdc)
+    submit_order = sorted(range(len(tasks)), key=lambda i: not (cfg.schemes[tasks[i][0]].rdc or cfg.schemes[tasks[i][0]].sync))
 
     with ResultWriter(run_dir) as writer, ResultWriter(run_dir, "gop_curve") as curve_writer:
         for target in cfg.targets:
@@ -1081,7 +1144,8 @@ def _summarize(cfg: PacketLossConfig, target, shape, accs) -> tuple[list[dict], 
                 "codec": sc.codec,  # 中間特徴を送るのに使った動画コーデック（空欄 = 本基盤の量子化と算術符号化）
                 "streams": sc.streams if not sc.codec else None,  # 多系列 DPCM の系列数（1 = 通常）
                 "rdc": sc.rdc,  # NACK による参照フレーム選択（RDC）
-                "feedback_delay": sc.feedback_delay if sc.rdc else None,  # NACK が届くまでのフレーム数
+                "sync": sc.sync,  # ロス報告でクラウドの f̂ に合わせる差分符号化（SDC）
+                "feedback_delay": sc.feedback_delay if sc.rdc or sc.sync else None,  # NACK・ロス報告が届くまでのフレーム数
                 "nack": sc.nack if sc.rdc else None,  # RDC の NACK ポリシー（any = 1 パケットでも落ちたら NACK）
                 # NACK ポリシーのしきい値（設定で省いたときはポリシーの既定値。しきい値を使わないポリシーは空欄）
                 "nack_threshold": (sc.nack_threshold if sc.nack_threshold is not None else DEFAULT_THRESHOLDS.get(sc.nack)) if sc.rdc else None,
@@ -1117,6 +1181,9 @@ def _summarize(cfg: PacketLossConfig, target, shape, accs) -> tuple[list[dict], 
                 # RDC のフィードバック: 1 フレームあたりの NACK 数（NACK 1 つ = 壊れたフレームの番号 u32）と強制 I フレーム数
                 "nacks_per_frame": sum(a.nacks for a in group) / frames,
                 "forced_intra_per_frame": sum(a.forced_intra for a in group) / frames,
+                # フィードバックの 1 フレームあたりのバイト数（RDC の NACK は 4 バイト、SDC のロス報告はヘッダ + パケット数ビット。
+                # ARQ の再送要求は数えない）
+                "feedback_bytes_per_frame": sum(a.feedback_bytes for a in group) / frames,
                 # FEC: 1 フレームあたりのパリティのパケット数と、FEC で復元した後のデータパケットの損失率
                 # （loss_rate はパリティを含む通信路での損失率。FEC なしでは両者は一致する）
                 "parity_packets_per_frame": sum(a.parity_packets for a in group) / frames,

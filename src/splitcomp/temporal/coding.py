@@ -33,6 +33,19 @@ RDC（Re-anchored Delta Coding, rdc=True。動画符号化の RPS: Reference Pic
     クラウド側の NACK ポリシー（:mod:`.nack`）で決める。参照先はパケットヘッダの「種類」u8 の残り 7 ビットに
     t − ref として入れる（GoP ≤ 128 なら足りる）ので、ヘッダは増えない。
 
+SDC（Synchronized Delta Coding, sync=True。動画符号化のエラートラッキングを中間特徴の DPCM に応用）:
+    クラウドは、パケットが落ちたフレームについて「どのパケットが落ちたか」（パケット数ビットのビット列）を端末に返す。
+    端末は自分のパケット分割（要素の並べ替えの順も）と、クラウドの concealment（hold / zero）を知っているので、
+    クラウドの復号を自分で再現して、クラウドが実際に持っている f̂ を知ることができる（:meth:`TemporalEncoder.report_loss`）。
+    P フレームは、端末自身の f̂ ではなく「クラウドが実際に持つ参照先の f̂」との差分で送る。そのため、ロスによるずれは
+    報告が届いた後の P フレームから直り始める（I フレームの欠けも、その後の P フレームで埋まっていく）。
+    RDC と違い、NACK する／しないの判断（しきい値）も、参照できるフレームが無いときの I フレームへの逃げも無い。
+    報告がまだ届いていないフレームは、全て届いたとみなす。差分が大きすぎて量子化の範囲を超えた分（飽和）は、
+    次のフレーム以降で埋まっていく（低ビットでは数フレームかかる。修正を運ぶ P フレーム自体が落ちれば、それもまた報告される）。
+    パケットが全て落ちたフレームも、クラウドはフレーム番号の欠けで気づいて報告できる前提とする。
+    端末が再現する窓は前の GoP の先頭以降なので、feedback_delay は GoP + 1 以下で使う（それより遅い報告は再現に反映できない）。
+    ロスがなければ sync=False と全く同じ符号化になる。
+
 P フレームのステップ幅（p_step。既定は intra）:
     adaptive : P フレームごとに、送る差分の範囲 R（既定は |δ| の P99）から q = 2R/2^b を決め直す（論文の設定。式 (9)）。
                差分が小さければ q も同じ割合で小さくなるので、インデックスの分布の形（= エントロピー・送信量）は
@@ -43,7 +56,7 @@ P フレームのステップ幅（p_step。既定は intra）:
                本基盤の既定（論文の設定ではない）。送信量が減り、送信量をそろえると一致率も同等以上になるので既定にしている
 
 パケットロスの扱い:
-    端末（:class:`TemporalEncoder`）はロスを知らない（フィードバックなし）。そのため DPCM でロスが起きると
+    フィードバックの無い方式（RDC・SDC 以外）では、端末（:class:`TemporalEncoder`）はロスを知らない。そのため DPCM でロスが起きると
     端末とクラウドの f̂ がずれ、そのずれは次の I フレームまで残る。
     クラウド（:class:`TemporalDecoder`）は届かなかった要素を concealment で補う:
 
@@ -105,6 +118,9 @@ class TemporalEncoder:
         p_step_scale: p_step="intra" のときの倍率（P フレームの q = I フレームの q × p_step_scale）。
         rdc_fallback: RDC で参照できる無事なフレームが無いときの振る舞い。"intra" ならそのフレームを I フレームにする（既定）、
             "ref" なら壊れていても通常の参照先を参照する P フレームにする。
+        sync: True ならクラウドからのロス報告（:meth:`report_loss`）を受けて、クラウドが実際に持つ f̂ との差分で P フレームを送る（SDC）。
+            dpcm だけで使え、rdc とは併用できない。
+        concealment: sync=True のときに再現するクラウドの concealment（:class:`TemporalDecoder` と同じ値にする）。
     """
 
     def __init__(
@@ -121,6 +137,8 @@ class TemporalEncoder:
         p_step: str = "intra",
         p_step_scale: float = 1.0,
         rdc_fallback: str = "intra",
+        sync: bool = False,
+        concealment: str = "hold",
     ):
         if scheme not in SCHEMES:
             raise KeyError(f"未知の方式です: {scheme!r}（使えるもの: {SCHEMES}）")
@@ -132,6 +150,10 @@ class TemporalEncoder:
             raise KeyError(f"未知の p_step です: {p_step!r}（使えるもの: {P_STEPS}）")
         if rdc_fallback not in RDC_FALLBACKS:
             raise KeyError(f"未知の rdc_fallback です: {rdc_fallback!r}（使えるもの: {RDC_FALLBACKS}）")
+        if sync and (scheme != "dpcm" or rdc):
+            raise ValueError("sync（SDC）は dpcm だけで使え、rdc とは併用できません")
+        if concealment not in CONCEALMENTS:
+            raise KeyError(f"未知の concealment です: {concealment!r}（使えるもの: {CONCEALMENTS}）")
         if p_step_scale <= 0:
             raise ValueError(f"p_step_scale は正の値にしてください（{p_step_scale}）")
         self.scheme = scheme
@@ -146,6 +168,8 @@ class TemporalEncoder:
         self.p_step = p_step
         self.p_step_scale = p_step_scale
         self.rdc_fallback = rdc_fallback
+        self.sync = sync
+        self.concealment = concealment
         self.reset()
 
     def reset(self) -> None:
@@ -162,6 +186,15 @@ class TemporalEncoder:
         self.forced_intra = 0
         #: 直近の I フレームのステップ幅 q（p_step="intra" の P フレームで使う）
         self.q_intra: float | None = None
+        # SDC（sync=True）: 前の GoP の先頭以降に送ったフレーム、報告されたロスのマスク、それらから再現したクラウドの f̂
+        self.sent: dict[int, EncodedFrame] = {}
+        self.masks: dict[int, torch.Tensor] = {}
+        #: フレーム番号 → クラウドが持つ（と端末が再現した）f̂。報告がまだのフレームは全て届いたとみなす
+        self.mirror: dict[int, torch.Tensor] = {}
+        self._mirror_before: torch.Tensor | None = None  # 窓より前の最後のフレームのクラウドの f̂（I フレームの concealment 用）
+        self._mdec = TemporalDecoder(self.concealment) if self.sync else None
+        #: ロスのある報告を 1 つでも受けたか（受けるまでは sync=False と同じ符号化）
+        self.diverged = False
 
     def nack(self, t: int) -> None:
         """クラウドから「フレーム t が壊れた」という NACK を受け取る（rdc=True のときに使う）。
@@ -170,6 +203,39 @@ class TemporalEncoder:
         """
         if t in self.refs:
             self.nacked.add(t)
+
+    def report_loss(self, t: int, received: torch.Tensor) -> None:
+        """クラウドから「フレーム t のうち届いた要素」の報告を受け取る（sync=True のときに使う）。
+
+        received は frame.idx と同じ並びの bool（届いた要素が True）。クラウドはパケットのビット列を返し、端末は自分の
+        パケット分割からこのマスクを作る。前の GoP の先頭より古いフレームの報告は、窓の外なので無視する
+        （feedback_delay ≤ GoP + 1 なら、そういう報告は来ない）。
+        """
+        if not self.sync or t not in self.sent:
+            return
+        self.masks[t] = received.reshape(-1)
+        if not bool(received.all()):
+            self.diverged = True
+        self._replay(t)
+
+    def _replay(self, start: int) -> None:
+        """フレーム start 以降のクラウドの f̂ を、報告済みのマスクで再現し直す。"""
+        frames = sorted(self.sent)
+        dec = TemporalDecoder(self.concealment)
+        before = [k for k in frames if k < start]
+        dec.prev_hat = self.mirror[before[-1]] if before else self._mirror_before
+        dec.history = {k: self.mirror[k] for k in before}  # P フレームの参照先（I フレームを復号すると捨てられる）
+        for k in frames:
+            if k >= start:
+                self.mirror[k] = dec.decode(self.sent[k], self.masks.get(k))
+        self._mdec = dec
+
+    def _slide_window(self, t: int) -> None:
+        """GoP の先頭 t: 前の GoP の先頭（t − gop）より古いフレームを窓から外す。"""
+        for k in sorted(k for k in self.sent if k < t - self.gop):
+            self._mirror_before = self.mirror.pop(k)
+            self.sent.pop(k)
+            self.masks.pop(k, None)
 
     def is_broken(self, t: int) -> bool:
         """フレーム t がクラウド側で壊れていると端末が知っているか（NACK 済み、または参照をたどると NACK 済みのフレームがある）。"""
@@ -208,6 +274,8 @@ class TemporalEncoder:
             self.history.clear()
             self.refs.clear()
             self.nacked.clear()
+            if self.sync:
+                self._slide_window(t)
             ref = None
         else:
             ref = self.select_ref(t)
@@ -220,6 +288,8 @@ class TemporalEncoder:
             self.q_intra = q
         else:
             ref_true, ref_hat = self.history[ref]
+            if self.sync:
+                ref_hat = self.mirror[ref]  # クラウドが実際に持つ参照先の f̂
             base = ref_true if self.scheme == "dwd" else ref_hat
             step = self.q_intra * self.p_step_scale if self.p_step == "intra" else None
             idx, q = quantize(f - base, self.bits, self.p_quant, self.clip, self.theta, self.full_range, step)
@@ -232,7 +302,12 @@ class TemporalEncoder:
         if not self.rdc:
             self.history.pop(t - self.streams, None)  # 次のフレームの参照は t − streams + 1 以降
         self.t += 1
-        return EncodedFrame(t, kind, idx.flatten(), q, tuple(f.shape), ref)
+        frame = EncodedFrame(t, kind, idx.flatten(), q, tuple(f.shape), ref)
+        if self.sync:
+            # 報告が届くまでは全て届いたとみなして、クラウドの f̂ を進めておく
+            self.sent[t] = frame
+            self.mirror[t] = self._mdec.decode(frame)
+        return frame
 
 
 class TemporalDecoder:

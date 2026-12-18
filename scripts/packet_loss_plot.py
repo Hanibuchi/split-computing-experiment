@@ -46,7 +46,7 @@ from splitcomp.temporal.paper_values import KEYS, LABEL  # noqa: E402
 SCHEMES = ["F+Sym", "D+Sym", "D+DZ", "D+DZ+QA", "D+DZ+R", "D+DZ+S2", "D+DZ+S5", "RDC", "RDC3",
            "RDC+KI", "RDC+NI", "RDC+N1", "RDC+N3", "RDC+F2", "RDC+F5", "RDC+F10", "RDC+F20",
            "RDC+F5+NI", "RDC+F10+NI", "RDC+C5", "RDC+C10", "RDC+E", "RDC+EB", "RDC+M1",
-           "RDC+Q30", "RDC+Q50", "RDC+Q70",
+           "RDC+Q30", "RDC+Q50", "RDC+Q70", "SDC", "SDC3",
            "D+DZ+FEC10", "D+DZ+FEC25",
            "D+DZ+G10", "D+DZ+G5", "D+DZ+ARQ1", "D+DZ+ARQ", "H264", "D+DZ+Cmax", "D+DZ+QI", "D+DZ+QI0.5", "D+DZ+QI2"]
 SCHEME_STYLE = {
@@ -79,6 +79,9 @@ SCHEME_STYLE = {
     "RDC+Q30": {"color": "#3949ab", "marker": "<", "linestyle": ":"},
     "RDC+Q50": {"color": "#3949ab", "marker": "o"},
     "RDC+Q70": {"color": "#3949ab", "marker": ">", "linestyle": "--"},
+    # SDC（ロス報告でクラウドの f̂ に合わせる差分符号化）
+    "SDC": {"color": "#d32f2f", "marker": "P"},
+    "SDC3": {"color": "#d32f2f", "marker": "*", "linestyle": "--"},
     "D+DZ+FEC10": {"color": "#e53935", "marker": "h"},  # FEC（パリティ 10%）
     "D+DZ+FEC25": {"color": "#546e7a", "marker": "p"},  # FEC（パリティ 25%）
     "D+DZ+G10": {"color": "#8d6e63", "marker": "<", "linestyle": ":"},  # GoP 10
@@ -707,10 +710,11 @@ RDC_LOSSES = ["no_loss", "bernoulli(p=0.02)", "bernoulli(p=0.05)", "bernoulli(p=
 
 
 def rdc_schemes(df: pd.DataFrame) -> list[str]:
-    """RDC の方式（rdc 列が真）の名前。SCHEMES の順。"""
-    if "rdc" not in df:
-        return []
-    names = set(df.loc[df["rdc"].astype(str).str.lower() == "true", "scheme"])
+    """クラウドからのフィードバックを使う方式（rdc 列か sync 列が真。RDC 系と SDC）の名前。SCHEMES の順。"""
+    names: set[str] = set()
+    for col in ("rdc", "sync"):
+        if col in df:
+            names |= set(df.loc[df[col].astype(str).str.lower() == "true", "scheme"])
     return [s for s in SCHEMES if s in names]
 
 
@@ -760,15 +764,15 @@ def detail_table(df: pd.DataFrame, cols: list[str], losses: list[str], value: st
 
 
 def write_rdc_policies(df: pd.DataFrame, path: Path, bits: int) -> bool:
-    """RDC の NACK ポリシーを比べる要約（rdc_policies.md）。RDC の方式が 2 つ以上無ければ何もせず False を返す。"""
+    """フィードバックを使う方式（RDC の NACK ポリシー・SDC）を比べる要約（rdc_policies.md）。2 つ以上無ければ何もせず False を返す。"""
     rdcs = rdc_schemes(df)
     if len(rdcs) < 2:
         return False
     losses = loss_order(df)
-    parts = ["# RDC 系の方式の比較（NACK ポリシーなど）", "",
-             f"方式: {', '.join(rdcs)}（rdc: true の方式すべて。feedback_delay の違う RDC3 なども入る）。"
+    parts = ["# フィードバックを使う方式の比較（RDC の NACK ポリシー・SDC など）", "",
+             f"方式: {', '.join(rdcs)}（rdc: true か sync: true の方式すべて。feedback_delay の違う RDC3 / SDC3 なども入る）。"
              "NACK ポリシーの定義は `src/splitcomp/temporal/nack.py`、"
-             "設定は `configs/packet_loss_ucf101_nack.yaml` を参照。", "",
+             "設定は `configs/packet_loss_ucf101_nack.yaml`（RDC 系）・`configs/packet_loss_ucf101_sdc.yaml`（SDC）を参照。", "",
              "BD 値は条件（モデルと分割点）ごとに求めて平均したもの。括弧は（計算できた条件の数/条件の数）。"
              "各行で最も良い値を太字にする（BD-rate は小さいほど、BD-accuracy は大きいほど良い）。"
              "BD-rate は計算できた条件が少ない行（損失率が高いとき）では偏るので、件数も見ること。", ""]
@@ -792,7 +796,9 @@ def write_rdc_policies(df: pd.DataFrame, path: Path, bits: int) -> bool:
             ("一致率", "agreement", 1.0, cols, 3),
             ("送信量 [KB/frame]", "rate_kb_per_frame", 1.0, cols, 1),
             ("P フレームの代わりに I フレームを送った割合（forced_intra_per_frame）", "forced_intra_per_frame", 1.0, rdcs, 3),
-            ("NACK の数 / フレーム", "nacks_per_frame", 1.0, rdcs, 3),
+            ("NACK・ロス報告の数 / フレーム", "nacks_per_frame", 1.0, rdcs, 3),
+            ("フィードバックのバイト数 / フレーム（RDC の NACK は 1 つ 4 バイト、SDC のロス報告はヘッダ 6 バイト + パケット数ビット）",
+             "feedback_bytes_per_frame", 1.0, rdcs, 1),
         ]:
             if value not in sub:
                 continue
@@ -831,7 +837,7 @@ def plot_rdc_policies(df: pd.DataFrame, out_dir: Path) -> None:
     handles = [plt.Line2D([], [], **SCHEME_STYLE.get(s, {}), label=s) for s in shown]
     fig.tight_layout()
     fig.legend(handles=handles, loc="lower center", ncol=min(len(shown), 7), bbox_to_anchor=(0.5, 1.0))
-    fig.suptitle("RDC NACK policies: rate vs. agreement (points: bits; upper left is better)",
+    fig.suptitle("Feedback-based schemes (RDC / SDC): rate vs. agreement (points: bits; upper left is better)",
                  y=1.0 + 0.045 * (1 + (len(shown) - 1) // 7) + 0.02, va="bottom")
     save(fig, out_dir / "rdc_policies.png")
 
