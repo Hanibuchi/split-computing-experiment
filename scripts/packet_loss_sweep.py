@@ -62,7 +62,7 @@ tail のデバイスが cpu 以外（cuda / mps）のときと --workers 1 の�
     python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101.yaml
     python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101.yaml data.kwargs.num_clips=2 'seeds=[0]'
 
-    # 新手法を試す段階: 条件を減らしたお試し設定（2 モデル・Gilbert-Elliott のみ）。--scheme で方式も絞れる
+    # 新手法を試す段階: 条件を減らしたお試し設定（2 モデル・単純 Gilbert のみ）。--scheme で方式も絞れる
     python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.yaml --scheme D+DZ --scheme RDC
 
     # 多系列 DPCM（2 系列・5 系列）を通常の D+DZ と比べる
@@ -114,6 +114,7 @@ import yaml
 from splitcomp.builder import build_split
 from splitcomp.cli import parse_cli
 from splitcomp.config import (
+    GILBERT_NAMES,
     PacketLossConfig,
     TemporalSchemeConfig,
     load_config,
@@ -263,7 +264,7 @@ def _transmit(layout: PacketLayout, loss, fec: float, acc: _Accumulator, frame=N
     パリティパケットの長さは一番長いデータパケットと同じとして送信量に足す。
     arq ≠ 0 なら、落ちたデータパケットだけを再送する（1 回の再送ごとに、まだ落ちているパケットを全て送り直して drop を呼ぶ）。
     最大 arq 回（-1 なら全て届くまで）くり返し、再送したパケットの長さを送信量に足す。再送の要求は 1 回ごとに NACK 1 つと数える。
-    再送も同じ損失モデルで落ちる（損失モデルの状態は送った順に進むので、Gilbert-Elliott では再送もバーストに巻き込まれうる）。
+    再送も同じ損失モデルで落ちる（損失モデルの状態は送った順に進むので、Gilbert モデルでは再送もバーストに巻き込まれうる）。
     frame（EncodedFrame）と bits を渡すと、P フレームの飽和率・送信量と 1 フレームの最大送信量も集計する。
     """
     k = layout.num_packets
@@ -1319,7 +1320,7 @@ def _summarize(cfg: PacketLossConfig, target, shape, accs) -> tuple[list[dict], 
                 "loss": loss,
                 "loss_model": lc.name,
                 "loss_p": lc.p,
-                "burst_len": lc.burst_len if lc.name == "gilbert_elliott" else None,
+                "burst_len": lc.burst_len if lc.name in GILBERT_NAMES else None,
                 "num_seeds": len(group),
                 "num_frames": frames,
                 "agreement": agreement,

@@ -50,7 +50,7 @@ def test_packet_loss_quick_config():
     quick = load_config(PacketLossConfig, CONFIGS / "packet_loss_ucf101_quick.yaml")
     assert quick.experiment_name != full.experiment_name
     assert [t.model.name for t in quick.targets] == ["resnet50", "vgg16"]
-    assert {l.name for l in quick.losses if l.p > 0} == {"gilbert_elliott"}
+    assert {l.name for l in quick.losses if l.p > 0} == {"gilbert"}
     assert any(l.p == 0 for l in quick.losses)  # agreement_drop の基準
     # 減らしていない条件は本番と同じ
     assert quick.schemes == full.schemes
@@ -60,11 +60,11 @@ def test_packet_loss_quick_config():
 
 
 def test_packet_loss_main_config():
-    """メイン実験の設定が方針（論文と同じビット数・Bernoulli と GE だけ・p_step は D+DZ+QA 以外 intra）どおりか。"""
+    """メイン実験の設定が方針（論文と同じビット数・Bernoulli と単純 Gilbert だけ・p_step は D+DZ+QA 以外 intra）どおりか。"""
     cfg = load_config(PacketLossConfig, CONFIGS / "packet_loss_ucf101.yaml")
     assert cfg.bits == [2, 4, 6, 8]  # 論文 Table 8 と同じ
     assert cfg.gop == 30
-    assert {l.name for l in cfg.losses} == {"bernoulli", "gilbert_elliott"}
+    assert {l.name for l in cfg.losses} == {"bernoulli", "gilbert"}
     assert sum(l.p == 0 for l in cfg.losses) == 1  # agreement_drop の基準
     assert [s.name for s in cfg.schemes] == [
         "F+Sym", "D+Sym", "D+DZ", "D+DZ+QA", "D+DZ+S2", "D+DZ+S5", "RDC", "RDC3", "D+DZ+FEC10", "D+DZ+FEC25",
@@ -77,7 +77,7 @@ def test_packet_loss_main_config():
 
 
 def test_packet_loss_thesis_config():
-    """卒論のメイン実験（packet_loss_ucf101_thesis.yaml）: 方式 8 つ、Bernoulli と GE（L = 2/4/8/16）、ほかは本番と同じ。"""
+    """卒論のメイン実験（packet_loss_ucf101_thesis.yaml）: 方式 8 つ、Bernoulli と単純 Gilbert（L = 2/3/4）、ほかは本番と同じ。"""
     full = load_config(PacketLossConfig, CONFIGS / "packet_loss_ucf101.yaml")
     cfg = load_config(PacketLossConfig, CONFIGS / "packet_loss_ucf101_thesis.yaml")
     assert [s.name for s in cfg.schemes] == [
@@ -101,10 +101,11 @@ def test_packet_loss_thesis_config():
     raw_full = yaml.safe_load((CONFIGS / "packet_loss_ucf101.yaml").read_text(encoding="utf-8"))
     assert all(s.get("nack") == "any" for s in raw_full["schemes"] if s.get("rdc"))
     assert sum(l.p == 0 for l in cfg.losses) == 1
-    lossy = [(l.name, l.p, l.burst_len if l.name == "gilbert_elliott" else None) for l in cfg.losses if l.p > 0]
-    ps = [0.02, 0.05, 0.1]
+    lossy = [(l.name, l.p, l.burst_len if l.name == "gilbert" else None) for l in cfg.losses if l.p > 0]
+    ps = [0.01, 0.05, 0.1]
     assert sorted(lossy, key=str) == sorted([("bernoulli", p, None) for p in ps]
-                                            + [("gilbert_elliott", p, L) for L in (2, 4, 8, 16) for p in ps], key=str)
+                                            + [("gilbert", p, L) for L in (2, 3, 4) for p in ps], key=str)
+    assert cfg.losses == full.losses  # 損失の条件は本番と同じ
     assert len({l.display_name() for l in cfg.losses}) == len(cfg.losses)  # 結果の loss 列で区別できる
     assert cfg.targets == full.targets and len(cfg.targets) == 12
     assert (cfg.bits, cfg.gop, cfg.mtu, cfg.seeds, cfg.data) == (full.bits, full.gop, full.mtu, full.seeds, full.data)

@@ -51,9 +51,9 @@ losses:
   - {name: bernoulli, p: 0.05}
   - {name: bernoulli, p: 0.1}
   - {name: bernoulli, p: 0.2}
-  - {name: gilbert_elliott, p: 0.05, burst_len: 4}
-  - {name: gilbert_elliott, p: 0.1, burst_len: 4}
-  - {name: gilbert_elliott, p: 0.2, burst_len: 4}
+  - {name: gilbert, p: 0.05, burst_len: 4}
+  - {name: gilbert, p: 0.1, burst_len: 4}
+  - {name: gilbert, p: 0.2, burst_len: 4}
   - {name: frame, p: 0.1}
 
 # 補修 net の構成

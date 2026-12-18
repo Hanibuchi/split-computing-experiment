@@ -682,7 +682,7 @@ schemes:
 ### 実行
 
 ```bash
-# D+DZ と RDC（d = 1, 3）を、お試し設定（resnet50 / vgg16、Gilbert-Elliott のみ）で比べる
+# D+DZ と RDC（d = 1, 3）を、お試し設定（resnet50 / vgg16、単純 Gilbert のみ）で比べる
 python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.yaml --scheme D+DZ --scheme RDC --scheme RDC3
 
 # 本番（全方式・全損失モデル）
@@ -728,7 +728,7 @@ for t, f in enumerate(features):          # f: (C, H, W) の中間特徴
 
 ### 実測例
 
-`runs/packet_loss_ucf101_quick_PRS/`（旧名の頃の実行フォルダ。お試し設定、Gilbert-Elliott 損失・平均バースト長 4 パケット、UCF-101 の 30 クリップ、4-bit）の結果です。
+`runs/packet_loss_ucf101_quick_PRS/`（旧名の頃の実行フォルダ。お試し設定、単純 Gilbert 損失・平均バースト長 4 パケット、UCF-101 の 30 クリップ、4-bit）の結果です。
 
 **resnet50/layer2 の一致率**（棒は左から F+Sym / D+DZ / RDC / RDC3）:
 

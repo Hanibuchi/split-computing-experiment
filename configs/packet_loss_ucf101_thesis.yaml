@@ -3,7 +3,7 @@
 #   卒論で扱う方式・条件はこのファイルに入れたものだけ（ここに無い方式は卒論で触れない）。
 #   本番の configs/packet_loss_ucf101.yaml を base として読み、schemes / losses だけを置き換える
 #   （論文 Table 3 の 12 条件・ビット数 2/4/6/8・GoP 30・MTU 1400・shuffle・hold・クリップ 30 本・シード 3 つ・p_step: intra
-#   などは本番と同じ）。packet_loss_ucf101.yaml は、これまでの結果との比較用にそのまま残す。
+#   などは本番と同じ）。損失の条件も本番と同じ。
 #
 # 方式（8）:
 #   F+Sym / D+Sym / D+DZ: 論文の FD / DPCM / DPCM + dead-zone（D+DZ が BD-rate / BD-accuracy の基準）。
@@ -17,15 +17,15 @@
 #   入れないもの: ARQ（再送を待てるなら TCP で送ればよく、遅延を扱わないこの実験では比較として不適切）、H264、
 #     多系列（+S2 / +S5）、q の決め方の確認用（+QA）、RDC の派生（RDC3・NACK ポリシーの各方式）
 #
-# 損失（16）:
-#   ロスなし、Bernoulli（独立）p = 0.02 / 0.05 / 0.1、
-#   Gilbert-Elliott（バースト）p = 0.02 / 0.05 / 0.1 × 平均バースト長 L = 2 / 4 / 8 / 16 パケット。
+# 損失（13）:
+#   ロスなし、Bernoulli（独立）p = 0.01 / 0.05 / 0.1、
+#   単純 Gilbert モデル（バースト。name: gilbert）p = 0.01 / 0.05 / 0.1 × 平均バースト長 L = 2 / 3 / 4 パケット。
+#   単純 Gilbert モデル: Good / Bad の 2 状態で、Good では落ちず Bad では必ず落ちる（パラメータは p と L の 2 つ）。
 #   平均バースト長の値を 1 つに決める根拠に頼らないよう、L を振って結論が L によらないかを見る（感度分析）。
-#   差が出にくい p = 0.01 と、BD-rate が計算できない条件が多い p = 0.2 は入れない。
-#   損失・シードの組は 1（no_loss）+ 15 条件 × 3 シード = 46 通り
+#   損失・シードの組は 1（no_loss）+ 12 条件 × 3 シード = 37 通り
 #
 # 実行時間: 時間のほとんどは RDC が占める（損失条件ごとに符号化し直すため。ほかの方式は 1 回の符号化で済む）。
-#   RDC は 1 方式 × 4 ビット数 × 15 条件 = 60 で、本番（RDC・RDC3 × 4 × 10 = 80）より小さい。
+#   RDC は 1 方式 × 4 ビット数 × 12 条件 = 48 で、本番（RDC・RDC3 × 4 × 12 = 96）の半分。
 #
 #   実行: python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_thesis.yaml
 #   Slurm クラスタ（target が 12 個なので --array=0-11 を付ける）:
@@ -50,18 +50,15 @@ schemes:
 
 losses:
   - {name: bernoulli, p: 0.0, label: no_loss}
-  - {name: bernoulli, p: 0.02}
+  - {name: bernoulli, p: 0.01}
   - {name: bernoulli, p: 0.05}
   - {name: bernoulli, p: 0.1}
-  - {name: gilbert_elliott, p: 0.02, burst_len: 2}
-  - {name: gilbert_elliott, p: 0.05, burst_len: 2}
-  - {name: gilbert_elliott, p: 0.1, burst_len: 2}
-  - {name: gilbert_elliott, p: 0.02, burst_len: 4}
-  - {name: gilbert_elliott, p: 0.05, burst_len: 4}
-  - {name: gilbert_elliott, p: 0.1, burst_len: 4}
-  - {name: gilbert_elliott, p: 0.02, burst_len: 8}
-  - {name: gilbert_elliott, p: 0.05, burst_len: 8}
-  - {name: gilbert_elliott, p: 0.1, burst_len: 8}
-  - {name: gilbert_elliott, p: 0.02, burst_len: 16}
-  - {name: gilbert_elliott, p: 0.05, burst_len: 16}
-  - {name: gilbert_elliott, p: 0.1, burst_len: 16}
+  - {name: gilbert, p: 0.01, burst_len: 2}
+  - {name: gilbert, p: 0.05, burst_len: 2}
+  - {name: gilbert, p: 0.1, burst_len: 2}
+  - {name: gilbert, p: 0.01, burst_len: 3}
+  - {name: gilbert, p: 0.05, burst_len: 3}
+  - {name: gilbert, p: 0.1, burst_len: 3}
+  - {name: gilbert, p: 0.01, burst_len: 4}
+  - {name: gilbert, p: 0.05, burst_len: 4}
+  - {name: gilbert, p: 0.1, burst_len: 4}

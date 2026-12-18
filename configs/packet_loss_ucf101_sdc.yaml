@@ -41,4 +41,4 @@ losses:
   - {name: bernoulli, p: 0.01}
   - {name: bernoulli, p: 0.05}
   - {name: bernoulli, p: 0.1}
-  - {name: gilbert_elliott, p: 0.05, burst_len: 4}
+  - {name: gilbert, p: 0.05, burst_len: 4}

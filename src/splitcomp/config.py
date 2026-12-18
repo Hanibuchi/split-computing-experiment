@@ -155,11 +155,12 @@ class BottleneckConfig:
 class LossConfig:
     """パケットロスのモデルの設定（splitcomp.temporal.packet 参照）。"""
 
-    #: "bernoulli"（独立）/ "gilbert_elliott"（バースト）/ "frame"（フレーム単位の全損失）。
+    #: "bernoulli"（独立）/ "gilbert"（バースト。単純 Gilbert モデル）/ "frame"（フレーム単位の全損失）。
+    #: 以前の名前 "gilbert_elliott" も "gilbert" と同じモデルとして使える（古い実行フォルダを --resume で再開するため）。
     name: str = "bernoulli"
     #: 平均損失率（frame ではフレームが落ちる確率）。
     p: float = 0.0
-    #: gilbert_elliott の平均バースト長 [パケット]。
+    #: gilbert の平均バースト長 [パケット]。
     burst_len: float = 4.0
     #: 結果 CSV の loss 列に出す表示名。空なら "bernoulli(p=0.05)" のように自動生成。
     label: str = ""
@@ -167,7 +168,7 @@ class LossConfig:
     def display_name(self) -> str:
         if self.label:
             return self.label
-        if self.name == "gilbert_elliott":
+        if self.name in GILBERT_NAMES:  # 以前の名前の設定は、結果が混ざらないよう以前の名前のまま出す
             return f"{self.name}(p={self.p:g},L={self.burst_len:g})"
         return f"{self.name}(p={self.p:g})"
 
@@ -246,6 +247,21 @@ class TemporalSchemeConfig:
 # 「D+DZ+PRS」（prs: true、prs 列）と書いていた。その頃の設定・結果・チェックポイントも読めるように、新しい名前に読み替える。
 _LEGACY_RDC_TOKEN = re.compile(r"\+(?:RPS|PRS)(\d*)(?![A-Za-z0-9])")
 _LEGACY_RDC_KEYS = ("rps", "prs")
+
+#: 単純 Gilbert モデルの損失モデル名。"gilbert_elliott" は以前の名前（中身は同じ。Bad では必ず落ちる 2 状態なので、
+#: 各状態の中でも確率で落ちる本来の Gilbert-Elliott モデルではない）
+GILBERT_NAMES = ("gilbert", "gilbert_elliott")
+_LEGACY_GILBERT = "gilbert_elliott"
+
+
+def upgrade_legacy_loss_name(name: str) -> str:
+    """結果の loss / loss_model / loss_family 列の以前の名前 "gilbert_elliott" を "gilbert" に読み替える。
+
+    "gilbert_elliott(p=0.1,L=4)" → "gilbert(p=0.1,L=4)"、"gilbert_elliott" → "gilbert"。それ以外はそのまま返す。
+    """
+    if not isinstance(name, str):
+        return name
+    return name.replace(_LEGACY_GILBERT, "gilbert")
 
 
 def upgrade_legacy_rdc_name(name: str) -> str:

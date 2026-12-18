@@ -140,7 +140,7 @@ Video Streams"（IEEE Access 2026）の方式を、パケットロスのある�
 
 卒論で扱う方式と条件は、この設定に入れたものだけです。ここに無い方式は卒論では触れません。
 下の `configs/packet_loss_ucf101.yaml`（これまでのメイン実験）を base にして、schemes と losses だけを置き換えています。
-12 条件・ビット数 2/4/6/8・GoP 30・クリップ 30 本・シード 3 つなどは同じです。
+12 条件・ビット数 2/4/6/8・GoP 30・クリップ 30 本・シード 3 つ・損失の条件などは同じです。
 
 - **方式（8）**:
   - 論文の F+Sym / D+Sym / D+DZ（D+DZ が BD 値の基準）
@@ -156,15 +156,16 @@ Video Streams"（IEEE Access 2026）の方式を、パケットロスのある�
   - 多系列（+S2 / +S5）
   - +QA
   - RDC の派生（RDC3・NACK ポリシーの各方式）
-- **損失（16）**: ロスなしに加え、Bernoulli と Gilbert-Elliott を p = 0.02 / 0.05 / 0.1 で並べます。
-  Gilbert-Elliott は平均バースト長 L = 2 / 4 / 8 / 16 パケットの 4 通りです。
+- **損失（13）**: ロスなしに加え、Bernoulli と単純 Gilbert モデルを p = 0.01 / 0.05 / 0.1 で並べます。
+  単純 Gilbert モデルは平均バースト長 L = 2 / 3 / 4 パケットの 3 通りです。
+  - 単純 Gilbert モデル（`name: gilbert`）: Good / Bad の 2 状態のマルコフ連鎖で、Good では落ちず、Bad では必ず落ちます。
+    パラメータは平均ロス率 p と平均バースト長 L の 2 つです（各状態の中でも確率的に落ちる 4 パラメータの Gilbert-Elliott モデルの特別な場合）。
   - L を 1 つの値に決める根拠に頼らないよう、L を振って結論が L によらないかを見ます（感度分析）。
-  - p = 0.01 は差が出にくく、p = 0.2 は BD-rate が計算できない条件が多いので入れていません。
 - **実行時間**: 時間のほとんどは RDC が占めます。RDC は損失条件ごとに符号化し直し、ほかの方式は 1 回の符号化で済むためです。
-  RDC は 1 方式 × 4 ビット数 × 15 条件 = 60 で、これまでのメイン実験（RDC・RDC3 × 4 × 10 = 80）より小さくなります。
-- **結果の見方**: `packet_loss_plot.py` は、GE を L ごとに別の系列として扱います。
+  RDC は 1 方式 × 4 ビット数 × 12 条件 = 48 で、これまでのメイン実験（RDC・RDC3 × 4 × 12 = 96）の半分です。
+- **結果の見方**: `packet_loss_plot.py` は、Gilbert を L ごとに別の系列として扱います。
   - 表: `summary.md` の BD の表と一致率の表は L ごとに分かれます。
-  - 一致率の図: `agreement_vs_loss_gilbert_elliott_L4.png` のように L ごとに 1 枚です。
+  - 一致率の図: `agreement_vs_loss_gilbert_L4.png` のように L ごとに 1 枚です。
   - バースト長の比較: L が 2 つ以上ある結果では、次の 2 つも出ます。
     - `figures/burst_length.png`: 横軸 = バースト長（左端は Bernoulli）、行 = BD-rate / BD-accuracy の条件平均、列 = 損失率
     - `summary.md` の「バースト長ごとの BD-rate / BD-accuracy」の表
@@ -181,8 +182,9 @@ CONFIG=configs/packet_loss_ucf101_thesis.yaml sbatch --array=0-11 scripts/slurm/
   θ = 0、範囲 R = P99、方式 F+Sym / D+Sym / D+DZ
 - **自分で決めた項目**: パケットロスのモデルと率（論文はパケットロスを扱っていない）。
   - メイン: **Bernoulli**（各パケットが独立に確率 p で落ちる。理論的に扱いやすいのでこちらを主に見る）
-  - サブ: **Gilbert-Elliott**（平均バースト長 4 パケットのバーストロス）
-  - ロス率はどちらも p = 0.01, 0.02, 0.05, 0.1, 0.2（と基準の p = 0）。フレーム単位のロス（`frame`）は実装はあるが、メイン実験では使わない
+  - サブ: **単純 Gilbert モデル**（`gilbert`。平均バースト長 L = 2 / 3 / 4 パケットのバーストロス）
+  - ロス率はどちらも p = 0.01, 0.05, 0.1（と基準の p = 0）。フレーム単位のロス（`frame`）は実装はあるが、メイン実験では使わない
+  - NACK ポリシーの比較などの小さな実験（`packet_loss_ucf101_nack*.yaml` / `_sdc.yaml` / `_quick.yaml`）は、計算時間を抑えるため条件を絞っている
 - **扱わない項目**: 帯域・遅延・deadline。パケットロス実験の結果（一致率・送信量）はこれらに依存しないので、設定にも出てこない。
   RDC の NACK の遅れもフレーム数 `feedback_delay: d` だけで表す
 - 独自の方式として、多系列 DPCM（D+DZ+S2 / S5）、提案手法 RDC（Re-anchored Delta Coding。RDC / RDC3）、FEC（D+DZ+FEC10 / FEC25）を比べる。
@@ -199,16 +201,16 @@ CONFIG=configs/packet_loss_ucf101_thesis.yaml sbatch --array=0-11 scripts/slurm/
 2. 動作確認:
    `python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101.yaml data.kwargs.num_clips=2 'seeds=[0]'`
 3. 新手法を試す段階（お試し）: `python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.yaml`
-   - 本番の設定を `base:` で読み、モデルを resnet50 / vgg16 の 2 つ、損失を Gilbert-Elliott（と基準の no_loss）だけに減らしたもの。
+   - 本番の設定を `base:` で読み、モデルを resnet50 / vgg16 の 2 つ、損失を単純 Gilbert モデル（と基準の no_loss）だけに減らしたもの。
      方式・ビット数・クリップ数・シードは本番と同じ（方式を足すときは本番の設定に書けば、お試し側にも反映される）
-   - 損失・シードの組は 31 → 16 通り。結果は `runs/packet_loss_ucf101_quick_<日時>/` に出るので本番と混ざらない
+   - 損失・シードの組は 37 → 16 通り。結果は `runs/packet_loss_ucf101_quick_<日時>/` に出るので本番と混ざらない
    - `--scheme D+DZ --scheme RDC` のように方式も絞れる（`--target` と同じく複数回指定できる。本番の設定にも使える）
 4. 本番: `python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101.yaml`
    （時間がかかるので、ssh で動かすなら tmux の中で。Slurm クラスタでは下の「Slurm クラスタで動かす」を参照）
 
 実行時間について:
 - 端末側の符号化（I/P の判定・差分の計算・量子化・エントロピー・パケット分割）は損失条件によらないので、
-  クリップごとに (方式, ビット数) ごとに 1 回だけ行い、全ての損失条件・シード（既定の設定で 31 通り）で使い回す。
+  クリップごとに (方式, ビット数) ごとに 1 回だけ行い、全ての損失条件・シード（既定の設定で 37 通り）で使い回す。
   以前は損失条件ごとに符号化し直していた。結果は以前の版と完全に一致する（`tests/test_temporal.py` で確認している）。
   ResNet50/layer2 相当の特徴で、CPU 側の処理が約 10 倍速くなる
 - 符号化・復号は CPU で行い、GPU は tail だけに使う
@@ -411,7 +413,9 @@ uv は python 自体をホーム（`~/.local/share/uv/python/`、全ノードで
     フレーム内で欠ける要素の割合やロスの分布が方式ごとに違う
   - 以前の版（b ビット固定長で詰めていた）の結果とは、`packets_per_frame` / `bytes_per_frame` とロスのパターンが違うので、
     ロスありの一致率は直接比べられない（ロスなしの一致率は同じ）
-- 損失モデル（`losses`）: `bernoulli` / `gilbert_elliott`（`burst_len`）/ `frame`（メイン実験は `bernoulli` と `gilbert_elliott` だけ）
+- 損失モデル（`losses`）: `bernoulli` / `gilbert`（単純 Gilbert モデル。`burst_len`）/ `frame`（メイン実験は `bernoulli` と `gilbert` だけ）
+  - `gilbert` は以前 `gilbert_elliott` という名前でした（中身は同じ）。以前の名前も設定で使え、古い結果は `packet_loss_plot.py` が `gilbert` として読みます。
+    ただし Bad では必ず落ちる 2 状態なので、各状態の中でも確率で落ちる本来の Gilbert-Elliott モデルではありません
 - パケットへの詰め方（`shuffle`。既定 `true`）: Itahara et al. (GLOBECOM 2021) にならい、要素の順番をランダムに並べ替えてから
   パケットに詰める。1 パケットのロスで欠ける要素が全てのチャネル・位置に散らばり、パケットロスが要素ごとの欠損に近づく
   （`false` だと 1 パケット ≒ 数チャネル分の連続した領域なので、ロスでそのチャネルがまるごと欠ける）。
@@ -456,16 +460,16 @@ python scripts/packet_loss_plot.py runs/packet_loss_ucf101_merged
   （例: VGG-16 のロスなしでは F+Sym の一致率の最高値が D+DZ の最低値より低いので、BD-rate は出ず BD-accuracy だけ出る）
 - RDC・ARQ はロスなしでは D+DZ と同じ送信になるので、ロスなしの行は 0 になる
 
-結果は `figures/summary.md` の「D+DZ を基準にした BD-rate / BD-accuracy」の節（損失の系列ごとの表。GE はバースト長ごと。末尾に、計算できた条件だけの単純平均の行と、その件数「計算できた数/条件数」の行）と、
+結果は `figures/summary.md` の「D+DZ を基準にした BD-rate / BD-accuracy」の節（損失の系列ごとの表。Gilbert はバースト長ごと。末尾に、計算できた条件だけの単純平均の行と、その件数「計算できた数/条件数」の行）と、
 `figures/bd_vs_D+DZ.csv`（列: `model, loss, loss_model, loss_p, burst_len, loss_family, scheme, num_points, bd_rate, bd_accuracy`）に出る。
-`loss_family` は損失の系列（`bernoulli` / `gilbert_elliott(L=4)` のように GE はバースト長ごと / `frame`）で、表と図はこの系列ごとに分ける。
+`loss_family` は損失の系列（`bernoulli` / `gilbert(L=4)` のように Gilbert はバースト長ごと / `frame`）で、表と図はこの系列ごとに分ける。
 `num_points` は比べた方式の点の数（BD-rate で頭打ちの点を除く前）。ロスなしの行の `loss_model` は設定どおり（通常 `bernoulli`）。
 損失率の高いところでは平均に使えた条件が少ないことがあるので、「件数」の行も合わせて見ること。
 
 ```python
 import pandas as pd
 df = pd.read_csv("runs/<実行ディレクトリ>/results.csv")
-# 損失モデル（GE はバースト長も）ごとに分ける（混ぜると、同じ loss_p の Bernoulli と GE、L の違う GE の行が平均されてしまう）。
+# 損失モデル（Gilbert はバースト長も）ごとに分ける（混ぜると、同じ loss_p の Bernoulli と Gilbert、L の違う Gilbert の行が平均されてしまう）。
 # loss_p = 0 の行は基準として入れる
 df["family"] = df.loss_model + df.burst_len.map(lambda b: "" if pd.isna(b) else f"(L={b:g})")
 for m in sorted(df.loc[df.loss_p > 0, "family"].unique()):
@@ -560,7 +564,7 @@ python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.ya
 - ロスなしでの代償: `no_loss` の `agreement` / `feature_mse`（量子化誤差の増加）と `entropy_bpe` / `bytes_per_frame` を D+DZ と比べる
 - ロス耐性: `agreement_drop` が D+DZ よりどれだけ小さいか。F+Sym（ロスが伝搬しない）にどこまで近づくか
 - `gop_curve.csv` で GoP 内の位置ごとの劣化の様子（D+DZ のような後半ほどの悪化が緩やかになるか）
-- バースト（Gilbert-Elliott）では連続するフレームが別の系列に入るので、1 系列あたりのロスが分散される効果がどれだけあるか
+- バースト（Gilbert）では連続するフレームが別の系列に入るので、1 系列あたりのロスが分散される効果がどれだけあるか
 
 ### RDC / RDC3（Re-anchored Delta Coding）: 壊れたフレームの番号だけを返す参照フレーム選択
 
@@ -642,7 +646,7 @@ NACK しなかったロスは concealment（hold）で補ったまま、端末�
   - 最初のフレームだけは I フレームを許容します。
     p̂ = 0 の間は分位点 0 のまま使います（keep_i には戻しません）。
   - 結果を読むときの注意: p̂ はクリップ（30 フレーム）ごとに推定し直します。低ロスでパケット数の少ない条件では
-    p̂ = 0 の時間が長く、元の RDC とほぼ同じになります。バーストロス（GE）では二項分布の仮定が崩れるので、分位点が低めに出て
+    p̂ = 0 の時間が長く、元の RDC とほぼ同じになります。バーストロス（Gilbert）では二項分布の仮定が崩れるので、分位点が低めに出て
     NACK が多くなりやすくなります。
 - 「元の RDC」の行（各設定の `RDC` / `RDC3`）は `nack: any` を明示しています。卒論の設定の `RDC` だけは `nack` を書かず、
   既定値に任せます。`nack` の無い古い実行フォルダを `--resume` すると、当時の動作どおり `any` として読みます。
@@ -656,7 +660,7 @@ NACK しなかったロスは concealment（hold）で補ったまま、端末�
   効果は `forced_intra_per_frame`（I フレームで送り直した割合）と `bytes_per_frame` で見ます。
 
 比較用の設定は `configs/packet_loss_ucf101_nack.yaml` です。条件は、パケット数の違う RN-L1 / RN-L2 / VGG-16 / Eff-S4 の 4 つです。
-方式は D+DZ・RDC と上の全手法、ビット数は 2〜8、損失は Bernoulli 0〜0.1 と GE 0.05 / 0.1 です。
+方式は D+DZ・RDC と上の全手法、ビット数は 2〜8、損失は Bernoulli と Gilbert（L = 4）の 0.01 / 0.05 / 0.1 です（メイン実験の損失条件の部分集合）。
 
 設定ファイルの決まり:
 - `packet_loss_ucf101_nack.yaml` には NACK ポリシーの**全方式**を登録します。新しい方式を作ったら、まずここに足します。
@@ -703,7 +707,7 @@ F5 は +84%。RDC+Q は RN-L1 では良いが Eff-S4 で負ける）。そこで
 - **ロス率ごとに調整する変数はありません**。`nack_threshold` は μ に掛ける倍率（既定 1）で、1 からずらすのは感度の確認用です。
 - **前提**: `concealment: hold`・`shuffle: true`・restorer なし・`streams: 1`・`rdc_fallback: intra`・方式ごとの `gop` なし（`validate_schemes` が確かめます）。
   将来の NACK は π_I でしか見ない一手先の判断で、BD-rate（曲線全体の指標）を点ごとの J で近似しています。
-  バーストロス（GE）では二項分布の π_I が外れます。また、p̂ はクリップ（30 フレーム）ごとに推定し直します。
+  バーストロス（Gilbert）では二項分布の π_I が外れます。また、p̂ はクリップ（30 フレーム）ごとに推定し直します。
 
 校正値（モデル × ビット数ごと）は `scripts/nack_calibrate.py` で測ります。評価用の 30 本とは重ならない別のクリップ
 （`selection: random`）を使います。
@@ -826,7 +830,7 @@ CONFIG=configs/packet_loss_ucf101_sdc.yaml sbatch --array=0-3 scripts/slurm/pack
   ヘッダの要素数 u32 を k, m の u16×2 に置き換えるので、ヘッダの長さも変わりません
 - 符号はフレーム内で閉じているので、遅延は増えません。そのかわり次の弱点があります
   - **frame**（フレーム単位の全損失）: パリティも一緒に消えるので、まったく効きません
-  - **Gilbert-Elliott**（バースト）: 1 フレームの中で連続して落ちると、パリティが足りなくなりやすいです
+  - **単純 Gilbert**（バースト）: 1 フレームの中で連続して落ちると、パリティが足りなくなりやすいです
   - パケット数が少ないフレーム（疎な P フレームや 2 ビット）では m が 1 になり、比率 r より冗長になります（切り上げのため）
 - 設定は方式の `fec: r`（`configs/packet_loss_ucf101.yaml` に D+DZ+FEC10（r=0.1）/ D+DZ+FEC25（r=0.25）がある）。
   符号化は D+DZ と同じなので、パケット分割は D+DZ のものを使い回します。RDC（`rdc: true`）や restorer とも組み合わせられます。
@@ -843,7 +847,7 @@ python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.ya
 ```
 
 FEC の検証用に `configs/packet_loss_ucf101_fec.yaml` もあります。efficientnet_v2_s / features_4 と vgg16 / features_16 の 2 モデル、
-F+Sym / D+DZ / D+DZ+FEC10 / D+DZ+FEC25 の 4 方式、ロスは本番と同じ bernoulli と gilbert_elliott のロス率 0〜0.2 を回します
+F+Sym / D+DZ / D+DZ+FEC10 / D+DZ+FEC25 の 4 方式、ロスは本番と同じ（bernoulli と gilbert のロス率 0〜0.1、gilbert の平均バースト長 L = 2 / 3 / 4）を回します
 （モデルと方式以外の項目は本番の設定と同じ）。
 1 フレームのパケット数が少ないモデル（efficientnet_v2_s）と多いモデル（vgg16）で、FEC の効き方を比べられます。
 Slurm クラスタでは target が 2 つなので `--array=0-1` を付けて投げます:
@@ -853,7 +857,7 @@ CONFIG=configs/packet_loss_ucf101_fec.yaml sbatch --array=0-1 scripts/slurm/pack
 # 結果: runs/packet_loss_ucf101_fec_<ジョブID>/
 ```
 
-実測例（ResNet50 / layer2, 4 ビット, Gilbert-Elliott L=4, 2 クリップ・シード 1 つの動作確認なので値は粗い）:
+実測例（ResNet50 / layer2, 4 ビット, Gilbert L=4, 2 クリップ・シード 1 つの動作確認なので値は粗い）:
 
 | 方式 | 送信量 [B/フレーム] | p=0.05: residual_loss_rate | p=0.05: agreement_drop | p=0.1: residual_loss_rate | p=0.1: agreement_drop |
 |---|---|---|---|---|---|
@@ -884,7 +888,7 @@ CONFIG=configs/packet_loss_ucf101_fec.yaml sbatch --array=0-1 scripts/slurm/pack
 
 **ARQ**
 - 1 回の再送ごとに、まだ落ちているデータパケットを全て送り直します。再送も同じ損失モデルで落ちます
-  （損失モデルの状態は送った順に進むので、Gilbert-Elliott では再送もバーストに巻き込まれることがあります）
+  （損失モデルの状態は送った順に進むので、Gilbert モデルでは再送もバーストに巻き込まれることがあります）
 - 再送したパケットの長さを `bytes_per_frame` に足します（パケットごとの長さは `PacketLayout.packet_bytes`）
 - **遅延は扱いません**（このパケットロス実験の方針）。そのため ARQ（全て届くまで）の一致率はロスなしと同じになり、
   比べるのは送信量の増え方です。送信量の増加は期待値で約 1/(1−p) 倍です
@@ -916,7 +920,7 @@ python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.ya
     --scheme D+DZ+G10 --scheme D+DZ+ARQ1 --scheme D+DZ+ARQ --scheme H264
 ```
 
-動作確認の例（ResNet50 / layer2, Gilbert-Elliott L=4, 2 クリップ・シード 1 つなので値は粗い。D+DZ 系は 4 ビット）:
+動作確認の例（ResNet50 / layer2, Gilbert L=4, 2 クリップ・シード 1 つなので値は粗い。D+DZ 系は 4 ビット）:
 
 | 方式 | 送信量 [KB/フレーム] p=0 → 0.05 → 0.2 | 一致率 p=0 / 0.05 / 0.2 |
 |---|---|---|
