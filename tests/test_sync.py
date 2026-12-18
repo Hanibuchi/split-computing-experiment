@@ -160,7 +160,15 @@ def test_sdc_config():
     configs = ROOT / "configs"
     cfg = load_config(PacketLossConfig, configs / "packet_loss_ucf101_sdc.yaml")
     adaptive = load_config(PacketLossConfig, configs / "packet_loss_ucf101_nack_adaptive.yaml")
-    assert [(s.name, s.sync, s.feedback_delay) for s in cfg.schemes] == [("D+DZ", False, 1), ("SDC", True, 1), ("SDC3", True, 3)]
+    assert [(s.name, s.sync, s.feedback_delay) for s in cfg.schemes] == [
+        ("D+DZ", False, 1), ("RDC", False, 1), ("RDC+F5", False, 1), ("SDC", True, 1), ("SDC3", True, 3)]
+    # RDC 系は nack の設定と同じ定義（実行をまたいで比べられるように）
+    import dataclasses
+
+    nack = {s.name: s for s in load_config(PacketLossConfig, configs / "packet_loss_ucf101_nack.yaml").schemes}
+    for s in cfg.schemes:
+        if s.rdc:
+            assert dataclasses.asdict(s) == dataclasses.asdict(nack[s.name])
     # nack_adaptive の結果と並べて比べられるよう、条件・ビット数・損失・シードをそろえる
     assert cfg.targets == adaptive.targets and cfg.bits == adaptive.bits and cfg.seeds == adaptive.seeds
     assert [l.display_name() for l in cfg.losses] == [l.display_name() for l in adaptive.losses]

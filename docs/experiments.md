@@ -724,9 +724,9 @@ SDC は、動画符号化のエラートラッキング（エンコーダがデ�
 `sync` は `scheme: dpcm` だけで使え、`rdc` / `restorer` / `arq` / `codec` とは組み合わせられません。
 
 小実験の設定は `configs/packet_loss_ucf101_sdc.yaml` です。
-- 方式は D+DZ・SDC・SDC3 です。
+- 方式は D+DZ・RDC・RDC+F5（NACK ポリシーの最良）・SDC・SDC3 です。RDC 系の定義は nack の設定と同じです。
 - 条件・ビット数（2 / 4 / 8）・損失は nack_adaptive と同じにしてあります。
-- D+DZ は実行をまたいで同じ値になるので、SDC の D+DZ 基準の BD 値は、nack_adaptive の RDC / RDC+F5 の値と並べて比べられます。
+- 同じ実行の中に RDC があるので、`rdc_policies.md` には D+DZ を基準にした表と、RDC を基準にした表の両方が出ます。
 - `packet_loss_plot.py` の `rdc_policies.md` / `rdc_policies.png` は、RDC 系と SDC（rdc か sync が真の方式）をまとめて比べます。
 
 ```bash
