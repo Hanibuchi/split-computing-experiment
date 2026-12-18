@@ -77,11 +77,11 @@ def test_packet_loss_main_config():
 
 
 def test_packet_loss_thesis_config():
-    """卒論のメイン実験（packet_loss_ucf101_thesis.yaml）: 方式 8 つ、Bernoulli と単純 Gilbert（L = 2/3/4）、ほかは本番と同じ。"""
+    """卒論のメイン実験（packet_loss_ucf101_thesis.yaml）: 方式 9 つ、Bernoulli と単純 Gilbert（L = 2/3/4）、ほかは本番と同じ。"""
     full = load_config(PacketLossConfig, CONFIGS / "packet_loss_ucf101.yaml")
     cfg = load_config(PacketLossConfig, CONFIGS / "packet_loss_ucf101_thesis.yaml")
     assert [s.name for s in cfg.schemes] == [
-        "F+Sym", "D+Sym", "D+DZ", "RDC", "D+DZ+FEC10", "D+DZ+FEC25", "D+DZ+G10", "D+DZ+G5",
+        "F+Sym", "D+Sym", "D+DZ", "RDC", "RDC3", "D+DZ+FEC10", "D+DZ+FEC25", "D+DZ+G10", "D+DZ+G5",
     ]
     # 本番と同じ名前の方式は、定義も本番と同じ（ARQ・H264 などは入れない）。RDC の NACK の条件だけは既定値に任せる
     import dataclasses
@@ -94,8 +94,9 @@ def test_packet_loss_thesis_config():
     assert all(strip(s) == strip(same[s.name]) for s in cfg.schemes)
     assert not any(s.arq or s.codec for s in cfg.schemes)
     raw = yaml.safe_load((CONFIGS / "packet_loss_ucf101_thesis.yaml").read_text(encoding="utf-8"))
-    raw_rdc = next(s for s in raw["schemes"] if s["name"] == "RDC")
-    assert not nack_keys & set(raw_rdc)  # 既定値を変えれば、この設定の RDC もそれになる
+    raw_rdc = [s for s in raw["schemes"] if s.get("rdc")]
+    assert [s["name"] for s in raw_rdc] == ["RDC", "RDC3"]
+    assert not any(nack_keys & set(s) for s in raw_rdc)  # 既定値を変えれば、この設定の RDC / RDC3 もそれになる
     # ほかの設定の「元の RDC」は nack: any を明示する（既定値を変えても変わらない）
     assert {s.name: s.nack for s in full.schemes if s.rdc} == {"RDC": "any", "RDC3": "any"}
     raw_full = yaml.safe_load((CONFIGS / "packet_loss_ucf101.yaml").read_text(encoding="utf-8"))
