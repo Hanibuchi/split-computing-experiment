@@ -17,6 +17,7 @@ NACK として返し（feedback_delay フレーム後に端末に届く）、端
 keep_i / count / frame / chain / estimate / excess / damage / quantile は少しのロスを許容する（例: RDC+KI / RDC+C5 / RDC+Q50。
 configs/packet_loss_ucf101_nack.yaml）。rdo は精度の得と送信量の損を BD-rate の交換レートで比べて決め、
 scripts/nack_calibrate.py で測った校正値（nack_calibration）を使う（configs/packet_loss_ucf101_nack_rdo.yaml）。
+rdo_d はその校正なし版で、特徴の誤差で得を測り、交換レートも受け取ったフレームからその場で求める。
 rdc_fallback: ref にすると、参照できる無事なフレームが無いときに I フレームにせず通常の参照先を参照する（例: RDC+NI）。
 方式に sync: true を指定すると SDC（Synchronized Delta Coding。動画符号化のエラートラッキングを応用）になる: クラウドは
 パケットが落ちたフレームについて落ちたパケットのビット列を返し（feedback_delay フレーム後に端末に届く）、端末はクラウドの復号を
@@ -122,6 +123,7 @@ from splitcomp.config import (
 )
 from splitcomp.data import build_dataset
 from splitcomp.temporal.nack import DEFAULT_THRESHOLDS, DEFAULT_WINDOWS, ESTIMATING
+from splitcomp.temporal.quantize import dequantize, quantize
 from splitcomp.metrics import ResultWriter, make_run_dir, save_run_info
 from splitcomp.temporal import (
     NACK_POLICIES,
@@ -499,6 +501,8 @@ def _rdc_recon(
             if policy.needs_damage:
                 base = recon[frame.ref] if frame.kind == "P" else (recon[t - 1] if t > 0 else None)
                 report.damage = estimate_damage(frame, mask, base)
+        if policy.needs_online_stats:
+            _online_stats(report, frame, mask, layout, recon, t, enc, scheme, bits, _clip_seed(seed, clip))
         if policy.should_nack(report):
             arriving[t + scheme.feedback_delay].append(t)
             acc.nacks += 1
@@ -506,6 +510,76 @@ def _rdc_recon(
         entropies.append(entropy)
     acc.forced_intra += enc.forced_intra
     return recon, entropies
+
+
+def _online_stats(report: FrameReport, frame, mask, layout, recon, t: int, enc, scheme, bits: int, seed: int = 0) -> None:
+    """nack: rdo_d が使う、クラウドが受け取ったフレームから求まる見積もりを report に入れる（:class:`splitcomp.temporal.nack.RdoD`）。
+
+    rate_bits / coarse_bits / coarse_error: 届いた要素について、今のステップ幅 q と 1 bit 粗いステップ幅 2q での送信量と、
+        増える量子化誤差（λ = −d ln R / dD を求める用）。量子化済みの値をそのまま粗くすると、ちょうど中間の値の丸めで誤差を
+        約 2 倍に見積もるので、各値に、そのインデックスのビンの中で一様なゆらぎを足して「本来の値」を近似してから 2q で量子化し直す
+        （sym はビンの中心が再構成値なので U(−q/2, q/2)。dz は 0 以外のビンが再構成値 kq から符号の向きに [−0.25q, 0.75q)、
+        0 のビンが ±0.75q）。q での誤差は「本来の値」と実際の再構成値の差、2q での誤差は粗い再構成値との差で、その差が ΔD。
+        送信量も実際に送ったインデックス（q）と、粗いインデックス（2q）で同じ要素について比べる。
+        ゆらぎの乱数は seed（クリップとシード）とフレーム番号で決める。全てのパケットが落ちたフレームでは 0 のまま。
+        bits = 2 のとき、1 bit 粗い量子化器のインデックスは [−1, 0] で正の値が 0 に潰れるので、ΔD が大きく λ が小さく出る。
+    hold_ratio: 直前のフレームとの差のエネルギー比（送り直した I フレームの欠けを直前の f̂ で補ったときの誤差の見込み）。
+    gap_rate: 参照の距離 g → このフレームを g フレーム前の f̂（前の GoP のものも使う。クリップの先頭より前には戻らない）との差で
+        送ったときの送信量の、距離 1 のときに対する比（P フレームのステップ幅で量子化したエントロピーの比）。
+        参照し直す先が GoP 先頭の I フレームのときも、距離どおりに見積もる。
+    """
+    report.num_bytes = layout.bytes
+    if t > 0:
+        report.hold_ratio = float((recon[t] - recon[t - 1]).pow(2).mean() / recon[t].pow(2).mean().clamp_min(1e-12))
+    _set_gap_rate(report, frame, recon, t, enc, bits)
+    sel = mask.reshape(-1) if mask is not None else torch.ones(frame.idx.numel(), dtype=torch.bool)
+    n = int(sel.sum())
+    if n == 0:
+        return
+    mode = "sym" if frame.kind == "I" else enc.p_quant
+    idx = frame.idx.reshape(-1)[sel]
+    value = dequantize(idx, frame.q)
+    offset = _bin_dither(idx, frame.q, mode, torch.Generator().manual_seed(seed * 1000 + t))
+    approx = value + offset
+    coarse, cq = quantize(approx, max(bits - 1, 1), mode, enc.clip, enc.theta, enc.full_range, 2 * frame.q)
+    energy = recon[t].reshape(-1)[sel].pow(2).sum().clamp_min(1e-12)
+    d_fine = offset.pow(2).sum()
+    d_coarse = (dequantize(coarse, cq) - approx).pow(2).sum()
+    report.rate_bits = entropy_bits(idx) * n
+    report.coarse_bits = entropy_bits(coarse) * n
+    report.coarse_error = float((d_coarse - d_fine).clamp_min(0) / energy)
+
+
+def _bin_dither(idx: torch.Tensor, q: float, mode: str, gen: torch.Generator) -> torch.Tensor:
+    """インデックス idx のビンの中で一様なゆらぎ（再構成値 idx·q からのずれ）。idx·q + ゆらぎ は、同じ q で量子化すると idx に戻る。
+
+    sym: ビンは再構成値を中心に ±q/2。dz: 0 以外のビンは再構成値から符号の向きに [−0.25q, 0.75q)、0 のビンは ±0.75q。
+    """
+    u = torch.rand(idx.numel(), generator=gen).reshape(idx.shape)
+    if mode == "dz":
+        return torch.where(idx == 0, (2 * u - 1) * 0.75, (u - 0.25) * torch.sign(idx.float())) * q
+    return (u - 0.5) * q
+
+
+def _set_gap_rate(report: FrameReport, frame, recon, t: int, enc, bits: int) -> None:
+    """report.gap_rate（参照の距離 g → 距離 1 に対する送信量の比の見積もり）を入れる（:func:`_online_stats` を参照）。"""
+    step = frame.q if frame.kind == "P" else (enc.q_intra * enc.p_step_scale if enc.p_step == "intra" else None)
+    cache: dict[int, float] = {}
+
+    def entropy_at(g: int) -> float:
+        s = max(t - g, 0)
+        if s not in cache:
+            idx, _ = quantize(recon[t] - recon[s], bits, enc.p_quant, enc.clip, enc.theta, enc.full_range, step)
+            cache[s] = entropy_bits(idx)
+        return cache[s]
+
+    def gap_rate(g: int) -> float:
+        if t == 0:
+            return 1.0
+        base = entropy_at(1)
+        return entropy_at(g) / base if base > 0 else 1.0
+
+    report.gap_rate = gap_rate
 
 
 #: RDC の NACK 1 つのバイト数（壊れたフレームの番号 u32）
@@ -918,6 +992,12 @@ def validate_schemes(cfg: PacketLossConfig) -> None:
                                  "rdc_fallback: intra・方式ごとの gop なしでだけ使えます（校正値の測り方と、損得の見積もりの前提）")
             if s.nack_threshold is not None and s.nack_threshold <= 0:
                 raise SystemExit(f"方式 {s.name}: rdo の nack_threshold（交換レートの倍率）は 0 より大きくしてください: {s.nack_threshold}")
+        if s.rdc and s.nack == "rdo_d":
+            if cfg.concealment != "hold" or not cfg.shuffle or s.restorer or s.streams != 1 or s.rdc_fallback != "intra":
+                raise SystemExit(f"方式 {s.name}: nack: rdo_d は concealment: hold・shuffle: true・restorer なし・streams: 1・"
+                                 "rdc_fallback: intra の方式でだけ使えます（届いた要素が欠けた要素の代表になることと、損得の見積もりの前提）")
+            if s.nack_threshold is not None and s.nack_threshold <= 0:
+                raise SystemExit(f"方式 {s.name}: rdo_d の nack_threshold（λ の倍率）は 0 より大きくしてください: {s.nack_threshold}")
         if s.rdc and s.nack == "damage" and (cfg.concealment != "hold" or s.restorer):
             raise SystemExit(f"方式 {s.name}: nack: damage は concealment: hold で、restorer なしの方式でだけ使えます（誤差の推定の前提）")
         if s.fec < 0:
