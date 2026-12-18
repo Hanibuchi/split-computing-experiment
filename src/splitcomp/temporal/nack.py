@@ -38,6 +38,10 @@ NACK しなかったフレームは、届かなかった要素を concealment（
                q は「どこまでを普通とみなすか」の割合で、ロス率によらない。落ちた数が本当に Bin(k, p̂) に従うなら、
                NACK されるフレームの割合は高々 1 − q（離散分布なので、ロス率が低いとそれよりずっと少ない）。
                frame の固定しきい値（5% など）と違い、ロス率が変わっても効き方が大きくは変わらない
+    rdo      : NACK したときの「精度の得」と「送信量の損」を、BD-rate の交換レートで比べて決める（RD 最適化。:class:`Rdo`）。
+               使う値はモデル（分割点）× ビット数ごとにオフラインで測った校正値（:class:`RdoParams`。scripts/nack_calibrate.py）
+               と、そのクリップで推定し続けるパケット損失率 p̂。しきい値をロス率ごとに調整する必要が無い。
+               threshold は交換レート μ に掛ける倍率（既定 1.0。1 からずらすのは感度の確認用）
 
 any 以外のポリシーは、参照先をたどると NACK 済みのフレームがある（= 端末はそのフレームを壊れたと推論できる）フレームには
 NACK を送らない（重複した NACK を省く）。any は元の RDC と結果を一致させるため、落ちたフレームすべてに NACK を送る。
@@ -52,14 +56,18 @@ estimate / excess は、推定に使ったパケットが 1 つも落ちてい�
 
 from __future__ import annotations
 
+import dataclasses
+import json
 import math
 from dataclasses import dataclass
+from pathlib import Path
 
+import numpy as np
 import torch
 
 from .quantize import dequantize
 
-NACK_POLICIES = ("any", "keep_i", "count", "frame", "chain", "estimate", "excess", "damage", "quantile")
+NACK_POLICIES = ("any", "keep_i", "count", "frame", "chain", "estimate", "excess", "damage", "quantile", "rdo")
 #: ポリシーごとの threshold の既定値（threshold を使わないポリシーは None）
 DEFAULT_THRESHOLDS: dict[str, float | None] = {
     "any": None,
@@ -71,6 +79,7 @@ DEFAULT_THRESHOLDS: dict[str, float | None] = {
     "excess": 2.0,
     "damage": 0.01,
     "quantile": 0.5,
+    "rdo": 1.0,
 }
 #: p̂ を推定するポリシー（window を使う）
 ESTIMATING = ("estimate", "excess", "quantile")
@@ -310,20 +319,244 @@ class Quantile(_Estimating):
         return r.num_lost > binomial_quantile(r.num_packets, self.p_hat, self.threshold)
 
 
+@dataclass
+class RdoParams:
+    """rdo ポリシーの校正値（モデル（分割点）× ビット数ごと。scripts/nack_calibrate.py が測って JSON に書く）。
+
+    記号（docs/experiments.md の「RDC+RDO」と同じ）:
+        e   : 端末とクラウドの復元値のずれの相対誤差 ||f̂ᶜ − f̂ᴱ||² / ||f̂ᴱ||²。hold では参照の連鎖に沿って足されていく
+        ℓ   : フレームで届かなかった要素の割合
+        δ(e): ずれ e を持つフレームの一致率の低下（ロスなしの量子化だけのときとの差）
+        ρ(g): 参照の距離 g の P フレームの送信量 / I フレームの送信量
+        μ   : BD-rate の交換レート d ln R / dA（ロスなしの R–A 曲線の、そのビット数での傾き）
+    """
+
+    #: δ(e) の折れ線の点（e は昇順、drop は単調非減少。点の間は線形補間、範囲外は端の値）
+    damage_e: list[float]
+    damage_drop: list[float]
+    #: 欠けの割合 ℓ あたりの相対誤差 e。e ≈ c·ℓ。I フレームは、直前の f̂ が無い（クリップ先頭。欠けは 0 で埋まる）ときの c_intra と、
+    #: 直前の f̂ で補えるとき（強制 I フレーム・2 つ目以降の GoP の先頭）の c_intra_hold を分ける
+    c_intra: float
+    c_inter: float
+    c_intra_hold: float
+    #: ρ(g) の折れ線の点（g は昇順。点の間は線形補間、範囲外は端の値）
+    rho_gap: list[int]
+    rho: list[float]
+    #: 交換レート μ = d ln R / dA
+    mu: float
+    #: 校正したときのビット数の一覧と GoP 長（μ は隣のビット数との差分なので、評価の bits と同じか確かめる用）
+    bits: list[int] | None = None
+    gop: int | None = None
+
+    def drop(self, e):
+        """δ(e): 相対誤差 e のフレームの一致率の低下（e は数か numpy 配列）。"""
+        return np.interp(e, self.damage_e, self.damage_drop)
+
+    def rate(self, gap: int) -> float:
+        """ρ(g): 参照の距離 g の P フレームの送信量（I フレームの送信量を 1 とする）。"""
+        return float(np.interp(gap, self.rho_gap, self.rho))
+
+
+def load_rdo_calibration(path: str | Path) -> dict[str, dict[int, RdoParams]]:
+    """scripts/nack_calibrate.py が書いた校正の JSON を読み、{target 名（モデル名/分割点）: {ビット数: RdoParams}} を返す。
+
+    path がフォルダなら、その中の JSON（target ごとに 1 つ）を全て読んでまとめる。
+    """
+    path = Path(path)
+    files = sorted(path.glob("*.json")) if path.is_dir() else [path]
+    fields = {f.name for f in dataclasses.fields(RdoParams)}
+    out: dict[str, dict[int, RdoParams]] = {}
+    for f in files:
+        raw = json.loads(f.read_text(encoding="utf-8"))
+        for target, per_bits in raw["targets"].items():
+            if target in out:
+                raise ValueError(f"{path} に {target} の校正値が 2 つあります（{f.name} と、それより前に読んだファイル）")
+            out[target] = {int(b): RdoParams(**{k: v for k, v in p.items() if k in fields}) for b, p in per_bits.items()}
+    return out
+
+
+class Rdo(NackPolicy):
+    """NACK したときの精度の得と送信量の損を、BD-rate の交換レート μ で比べて決める（RD 最適化）。
+
+    BD-rate は同じ一致率を得るのに要る ln R の差なので、各ビット数の点で J = ln R − μ·A を小さくすれば BD-rate が良くなる
+    （動画符号化の RDO で λ を QP から決めるのと同じ考え方）。フレーム t の NACK で J が下がる（ΔlnR < μ·ΔA）なら NACK する。
+    クリップ 1 本の送信量を T·R̄（R̄ は 1 フレームの平均送信量）とすると、両辺の T が消えて次の比較になる:
+
+        NACK ⇔ μ · Σ_s [δ(e_s^許容) − δ(e_s^NACK)] > ΔR / R̄
+
+    精度の得（左辺）: NACK が端末に届く t + d から GoP の終わりまでの H フレームが、壊れていない参照に切り替わる。
+        許容したときのずれ: e_t（参照の連鎖に沿って足した相対誤差）に、これから届くフレームの欠けの期待値 c_P·p̂ が毎フレーム足される。
+        NACK したときのずれ: 参照し直す先のずれから始まる（無事な最新のフレーム s のずれ e_s か、I フレームにするなら 0）。
+    送信量の損（右辺。I フレームの送信量を 1 とした単位）:
+        無事なフレームが残っているとき: 参照の距離が延びた分 ρ(t + d − s) − ρ(1)
+        残っていないとき（I フレームにする）: (1 − ρ(1)) / (1 − π_I)。π_I は、送り直した I フレームもまた欠けて NACK される確率
+        （p̂ の二項分布から、π_I = f(π_I) を二分法で解いて求める）。ロス率が高いほど π_I が 1 に近づいて損が膨らみ、I フレームを送り直し続ける失敗を防ぐ
+    R̄ = (1 + (K − 1)·ρ(1)) / K（ロスなしの GoP の平均）。
+
+    p̂ はそのクリップで受けた全パケット（判断するフレームも含む）から推定し続ける。
+    参照の距離は 1（streams = 1）、参照先が無いときは I フレームにする（rdc_fallback = "intra"）前提。
+    """
+
+    name = "rdo"
+
+    def __init__(self, threshold: float | None = None, params: RdoParams | None = None, gop: int = 30, delay: int = 1):
+        super().__init__(threshold)
+        if params is None:
+            raise ValueError("rdo には校正値（RdoParams。scripts/nack_calibrate.py）が要ります")
+        self.params = params
+        self.gop = gop
+        self.delay = delay
+        self.mu = params.mu * (1.0 if threshold is None else threshold)
+        self.mean_rate = (1 + (gop - 1) * params.rate(1)) / gop
+        #: フレーム番号 → 参照の連鎖に沿って足した相対誤差 e
+        self.level: dict[int, float] = {}
+        self.sent = 0
+        self.lost = 0
+        #: 直近の I フレームのパケット数（送り直す I フレームのパケット数の見込み）
+        self.intra_packets: int | None = None
+
+    @property
+    def p_hat(self) -> float:
+        return self.lost / self.sent if self.sent else 0.0
+
+    def observe(self, r: FrameReport) -> None:
+        self.sent += r.num_packets
+        self.lost += r.num_lost
+        if r.kind == "P":
+            c = self.params.c_inter
+        else:  # クリップ先頭の I フレームだけ、欠けを補う直前の f̂ が無い
+            c = self.params.c_intra if r.t == 0 else self.params.c_intra_hold
+        base = self.level.get(r.ref, 0.0) if r.ref is not None else 0.0
+        self.level[r.t] = base + c * r.lost_frac
+        if r.kind == "I":
+            self.intra_packets = r.num_packets
+
+    def gain(self, e_keep: float, e_new: float, horizon: int) -> float:
+        """μ · Σ_{j<horizon} [δ(e_keep + c_P·p̂·(d + j)) − δ(e_new + c_P·p̂·j)]（参照し直した分の一致率の得を ln R に換算）。"""
+        if horizon <= 0:
+            return 0.0
+        step = self.params.c_inter * self.p_hat * np.arange(horizon)
+        keep = self.params.drop(e_keep + self.params.c_inter * self.p_hat * self.delay + step)
+        new = self.params.drop(e_new + step)
+        return self.mu * float((keep - new).sum())
+
+    def anchor(self, t: int) -> int | None:
+        """フレーム t を NACK したとき、t + d が参照し直す先（今の GoP で t より前の、壊れていない最新のフレーム）。
+
+        t + 1 .. t + d − 1 はまだ届いておらず、t を参照するので壊れるとみなす。
+        """
+        head = t - t % self.gop
+        for s in range(t - 1, head - 1, -1):
+            if s in self.refs and not self.is_broken(s):
+                return s
+        return None
+
+    def _renack_prob(self, pi: float, horizon: int, k_intra: int) -> float:
+        """損を base / (1 − pi) と仮定したとき、送り直した I フレーム（t + d）がまた NACK される確率。
+
+        落ちたパケット数 m のとき e = c·m/k で、得は m について単調なので、NACK に値する最小の m を二分探索で求め、
+        Bin(k, p̂) で m 個以上落ちる確率を返す。その NACK が効くのは、さらに d フレーム後からの horizon − d フレーム。
+        """
+        c = self.params.c_intra_hold
+        cost = (1 - self.params.rate(1)) / self.mean_rate / (1 - pi)
+        e_new = c * self.p_hat
+        lo, hi = 1, k_intra + 1
+        while lo < hi:
+            m = (lo + hi) // 2
+            if self.gain(c * m / k_intra, e_new, horizon - self.delay) > cost:
+                hi = m
+            else:
+                lo = m + 1
+        return _binomial_sf(k_intra, self.p_hat, lo) if lo <= k_intra else 0.0
+
+    def intra_cost(self, horizon: int, k_intra: int) -> float:
+        """I フレームにするときの送信量の損 (1 − ρ(1)) / (1 − π_I) / R̄。π_I は送り直した I フレームも NACK される確率。
+
+        π_I は損の大きさに依存する（損が大きいほど NACK しにくく、π_I が下がる）ので、π = f(π) を解く。f は π について
+        単調減少なので、f(π) − π の符号が変わる点はただ 1 つで、それを二分法で求める（f は離散値で飛ぶので、単純な反復では
+        2 つの値を行き来して収束しないことがある）。π は 0.95 までに抑える。
+        """
+        lo, hi = 0.0, PI_INTRA_MAX
+        if self._renack_prob(lo, horizon, k_intra) <= lo:
+            return (1 - self.params.rate(1)) / self.mean_rate
+        if self._renack_prob(hi, horizon, k_intra) >= hi:
+            lo = hi
+        else:
+            for _ in range(20):
+                mid = (lo + hi) / 2
+                if self._renack_prob(mid, horizon, k_intra) > mid:
+                    lo = mid
+                else:
+                    hi = mid
+        return (1 - self.params.rate(1)) / self.mean_rate / (1 - lo)
+
+    def decide(self, r: FrameReport) -> bool:
+        if r.num_lost == 0:
+            return False
+        horizon = self.gop - r.t % self.gop - self.delay  # NACK が効く t + d から GoP の終わりまで
+        if horizon <= 0:
+            return False  # 次の I フレームのほうが先に来る
+        p = self.p_hat
+        s = self.anchor(r.t)
+        if s is not None:
+            e_new = self.level[s] + self.params.c_inter * p  # t + d は s を参照する P フレーム（それ自身も欠けうる）
+            cost = (self.params.rate(r.t + self.delay - s) - self.params.rate(1)) / self.mean_rate
+        else:
+            e_new = self.params.c_intra_hold * p  # t + d は I フレーム（欠けは直前の f̂ で補われる）
+            k_intra = self.intra_packets or max(1, round(r.num_packets / max(self.params.rate(1), 1e-9)))
+            cost = self.intra_cost(horizon, k_intra)
+        return self.gain(self.level[r.t], e_new, horizon) > cost
+
+
+def _binomial_sf(k: int, p: float, m: int) -> float:
+    """二項分布 Bin(k, p) で X ≥ m となる確率。"""
+    if m <= 0:
+        return 1.0
+    if p <= 0:
+        return 0.0
+    return max(0.0, 1.0 - _binomial_cdf(k, p, m - 1))
+
+
+def _binomial_cdf(k: int, p: float, m: int) -> float:
+    """二項分布 Bin(k, p) で X ≤ m となる確率（対数で足していく）。"""
+    if p >= 1:
+        return 1.0 if m >= k else 0.0
+    log_pmf = k * math.log1p(-p)
+    log_ratio = math.log(p) - math.log1p(-p)
+    cdf = math.exp(log_pmf)
+    for i in range(min(m, k)):
+        log_pmf += math.log((k - i) / (i + 1)) + log_ratio
+        cdf += math.exp(log_pmf)
+    return min(cdf, 1.0)
+
+
+#: rdo で、送り直した I フレームがまた NACK される確率 π_I の上限（損 1 / (1 − π_I) が発散しないように）
+PI_INTRA_MAX = 0.95
+
 _CLASSES = {c.name: c for c in (AnyLoss, KeepIntra, LostCount, LostFraction, ChainLoss, Estimate, Excess, Damage,
-                                Quantile)}
+                                Quantile, Rdo)}
 
 
-def build_nack_policy(name: str = "any", threshold: float | None = None, window: int | None | str = "default") -> NackPolicy:
+def build_nack_policy(
+    name: str = "any",
+    threshold: float | None = None,
+    window: int | None | str = "default",
+    params: RdoParams | None = None,
+    gop: int = 30,
+    delay: int = 1,
+) -> NackPolicy:
     """ポリシー名から NACK ポリシーを作る。
 
     threshold が None ならポリシーごとの既定値（:data:`DEFAULT_THRESHOLDS`）、window が "default" なら
-    ポリシーごとの既定値（:data:`DEFAULT_WINDOWS`）。
+    ポリシーごとの既定値（:data:`DEFAULT_WINDOWS`）。params / gop / delay は rdo だけが使う
+    （校正値、GoP 長、NACK が端末に届くまでのフレーム数）。
     """
     if name not in _CLASSES:
         raise KeyError(f"未知の NACK ポリシーです: {name!r}（使えるもの: {NACK_POLICIES}）")
     if threshold is None:
         threshold = DEFAULT_THRESHOLDS[name]
+    if name == "rdo":
+        return Rdo(threshold, params, gop, delay)
     if name == "quantile" and not 0 < threshold < 1:
         raise ValueError(f"quantile の threshold（分位点 q）は 0 より大きく 1 より小さくしてください（{threshold}）")
     if name in ESTIMATING:

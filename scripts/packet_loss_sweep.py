@@ -15,7 +15,8 @@ NACK として返し（feedback_delay フレーム後に端末に届く）、端
 （例: RDC / RDC3）。フィードバックは壊れたフレームの番号だけなので、端末→クラウドの送信量は増えない。
 どのフレームを NACK するかは nack（NACK ポリシー。splitcomp.temporal.nack）で選べる: 既定の any は 1 パケットでも落ちたら NACK し、
 keep_i / count / frame / chain / estimate / excess / damage / quantile は少しのロスを許容する（例: RDC+KI / RDC+C5 / RDC+Q50。
-configs/packet_loss_ucf101_nack.yaml）。
+configs/packet_loss_ucf101_nack.yaml）。rdo は精度の得と送信量の損を BD-rate の交換レートで比べて決め、
+scripts/nack_calibrate.py で測った校正値（nack_calibration）を使う（configs/packet_loss_ucf101_nack_rdo.yaml）。
 rdc_fallback: ref にすると、参照できる無事なフレームが無いときに I フレームにせず通常の参照先を参照する（例: RDC+NI）。
 方式に sync: true を指定すると SDC（Synchronized Delta Coding。動画符号化のエラートラッキングを応用）になる: クラウドは
 パケットが落ちたフレームについて落ちたパケットのビット列を返し（feedback_delay フレーム後に端末に届く）、端末はクラウドの復号を
@@ -130,6 +131,7 @@ from splitcomp.temporal import (
     build_loss_model,
     build_nack_policy,
     estimate_damage,
+    load_rdo_calibration,
     PacketLayout,
     entropy_bits,
     entropy_layout,
@@ -450,14 +452,30 @@ def _layout_cached(idx: torch.Tensor, bits: int, cfg, cache: dict | None) -> tup
 
 @torch.no_grad()
 def _rdc_recon(
-    feats, cfg, scheme, bits, loss_cfg, seed, clip, acc: _Accumulator, restorer=None, encoded: EncodedClip | None = None, layout_cache: dict | None = None
+    feats,
+    cfg,
+    scheme,
+    bits,
+    loss_cfg,
+    seed,
+    clip,
+    acc: _Accumulator,
+    restorer=None,
+    encoded: EncodedClip | None = None,
+    layout_cache: dict | None = None,
+    nack_params=None,
 ):
-    """RDC で 1 クリップを符号化・ロス・復号し、(復元した特徴, フレームごとのエントロピーの list) を返す（:func:`rdc_clip` の本体）。"""
+    """RDC で 1 クリップを符号化・ロス・復号し、(復元した特徴, フレームごとのエントロピーの list) を返す（:func:`rdc_clip` の本体）。
+
+    nack_params は nack: rdo の校正値（この target・ビット数の RdoParams）。
+    """
     T = feats.shape[0]
     loss = build_loss_model(loss_cfg, _clip_seed(seed, clip))
     enc = make_encoder(cfg, scheme, bits, rdc=True)
     dec = TemporalDecoder(cfg.concealment, restorer=restorer.restore if restorer is not None else None)
-    policy = build_nack_policy(scheme.nack, scheme.nack_threshold, scheme.nack_window)
+    policy = build_nack_policy(
+        scheme.nack, scheme.nack_threshold, scheme.nack_window, nack_params, scheme_gop(cfg, scheme), scheme.feedback_delay
+    )
     arriving: dict[int, list[int]] = defaultdict(list)  # 端末に届くフレーム番号 → その時に届く NACK（壊れたフレームの番号）
 
     recon = torch.empty_like(feats)
@@ -550,6 +568,7 @@ def rdc_clip(
     restorer=None,
     encoded: EncodedClip | None = None,
     layout_cache: dict | None = None,
+    nack_params=None,
 ) -> None:
     """RDC で 1 クリップを符号化・ロス・復号し、tail を通して acc に加算する（端末とクラウドを 1 フレームずつ交互に動かす閉ループ）。
 
@@ -566,7 +585,7 @@ def rdc_clip(
     scheme.fec > 0 なら FEC を併用し、FEC で復元できなかったフレームだけ NACK を返す。
     """
     part = _Accumulator(cfg.gop)
-    recon, entropies = _rdc_recon(feats, cfg, scheme, bits, loss_cfg, seed, clip, part, restorer, encoded, layout_cache)
+    recon, entropies = _rdc_recon(feats, cfg, scheme, bits, loss_cfg, seed, clip, part, restorer, encoded, layout_cache, nack_params)
     (res,) = _evaluate([(part, recon, entropies)], feats, ref_pred, tail, tail_dev)
     _apply(acc, res, cfg)
 
@@ -582,8 +601,12 @@ LOOKAHEAD = 2
 _WORKER: dict = {}
 
 
-def _init_worker(cfg, tail, tail_dev, restorers: dict, conditions: list, threads: int | None = None, reused_encodings=frozenset()) -> None:
+def _init_worker(
+    cfg, tail, tail_dev, restorers: dict, conditions: list, threads: int | None = None, reused_encodings=frozenset(), nack_params=None
+) -> None:
     """タスクの実行に使う状態を設定する（ワーカープロセスの initializer。threads を渡すと torch のスレッド数をそれにする）。
+
+    nack_params は nack: rdo の方式の校正値 {(方式名, ビット数): RdoParams}（今の target の分）。
 
     reused_encodings（複数の方式で同じになる符号化のキー）を渡すと、同じクリップの符号化をタスクの間で使い回す
     （ワーカーを使わず 1 プロセスで順に処理するとき用。ワーカーではメモリを食うので使い回さない）。
@@ -598,6 +621,7 @@ def _init_worker(cfg, tail, tail_dev, restorers: dict, conditions: list, threads
         restorers=restorers,
         conditions=conditions,
         reused_encodings=reused_encodings,
+        nack_params=nack_params or {},
         encodings=(None, {}),  # (クリップ番号, 符号化のキー → EncodedClip)
     )
 
@@ -638,7 +662,9 @@ def _run_task(clip: int, scheme_index: int, bits: int, feats, ref_pred) -> list[
         if scheme.codec:
             recon, entropies = _codec_recon(encoded, feats, cfg, scheme, loss_cfg, seed, clip, part)
         elif scheme.rdc:
-            recon, entropies = _rdc_recon(feats, cfg, scheme, bits, loss_cfg, seed, clip, part, restorer, encoded, layout_cache)
+            recon, entropies = _rdc_recon(
+                feats, cfg, scheme, bits, loss_cfg, seed, clip, part, restorer, encoded, layout_cache, w["nack_params"].get((scheme.name, bits))
+            )
         elif scheme.sync:
             recon, entropies = _sync_recon(feats, cfg, scheme, bits, loss_cfg, seed, clip, part, encoded, layout_cache)
         else:
@@ -881,6 +907,17 @@ def validate_schemes(cfg: PacketLossConfig) -> None:
             if s.nack == "quantile" and not 0 < s.nack_threshold < 1:
                 raise SystemExit(f"方式 {s.name}: quantile の nack_threshold（分位点 q）は 0 より大きく 1 より小さくしてください: "
                                  f"{s.nack_threshold}")
+        if s.nack_calibration is not None and not (s.rdc and s.nack == "rdo"):
+            raise SystemExit(f"方式 {s.name}: nack_calibration は nack: rdo の方式でだけ指定できます")
+        if s.rdc and s.nack == "rdo":
+            if not s.nack_calibration:
+                raise SystemExit(f"方式 {s.name}: nack: rdo には nack_calibration（scripts/nack_calibrate.py の出力の JSON）が要ります")
+            if (cfg.concealment != "hold" or not cfg.shuffle or s.restorer or s.streams != 1 or s.rdc_fallback != "intra"
+                    or s.gop is not None):
+                raise SystemExit(f"方式 {s.name}: nack: rdo は concealment: hold・shuffle: true・restorer なし・streams: 1・"
+                                 "rdc_fallback: intra・方式ごとの gop なしでだけ使えます（校正値の測り方と、損得の見積もりの前提）")
+            if s.nack_threshold is not None and s.nack_threshold <= 0:
+                raise SystemExit(f"方式 {s.name}: rdo の nack_threshold（交換レートの倍率）は 0 より大きくしてください: {s.nack_threshold}")
         if s.rdc and s.nack == "damage" and (cfg.concealment != "hold" or s.restorer):
             raise SystemExit(f"方式 {s.name}: nack: damage は concealment: hold で、restorer なしの方式でだけ使えます（誤差の推定の前提）")
         if s.fec < 0:
@@ -910,6 +947,40 @@ def validate_schemes(cfg: PacketLossConfig) -> None:
                 f"方式 {s.name} のロス補修 net {s.restorer} がありません。先に scripts/train_restorer.py で学習するか、"
                 f"設定の schemes からこの方式を外してください"
             )
+
+
+def load_calibrations(cfg: PacketLossConfig) -> dict[str, dict]:
+    """nack: rdo の方式の校正値を読み、{target 名: {(方式名, ビット数): RdoParams}} を返す（rdo の方式が無ければ値は空の dict）。
+
+    全ての target・ビット数の校正値がそろっていなければ、実行を始める前に止める。
+    """
+    out: dict[str, dict] = {target_name(t): {} for t in cfg.targets}
+    files: dict[str, dict] = {}
+    for s in cfg.schemes:
+        if not (s.rdc and s.nack == "rdo"):
+            continue
+        if s.nack_calibration not in files:
+            path = Path(s.nack_calibration)
+            if not path.exists():
+                raise SystemExit(f"方式 {s.name}: 校正値の JSON がありません: {path}（先に scripts/nack_calibrate.py で作ってください）")
+            try:
+                files[s.nack_calibration] = load_rdo_calibration(path)
+            except ValueError as e:
+                raise SystemExit(f"方式 {s.name}: {e}") from e
+        calib = files[s.nack_calibration]
+        for t in cfg.targets:
+            name = target_name(t)
+            for b in scheme_rates(cfg, s):
+                if b not in calib.get(name, {}):
+                    raise SystemExit(f"方式 {s.name}: {s.nack_calibration} に {name} の {b} bit の校正値がありません"
+                                     "（この設定で scripts/nack_calibrate.py を実行し直してください）")
+                params = calib[name][b]
+                if params.bits != sorted(scheme_rates(cfg, s)) or params.gop != scheme_gop(cfg, s):
+                    raise SystemExit(f"方式 {s.name}: {name} の校正値は bits={params.bits}・gop={params.gop} で測ったもので、"
+                                     f"この設定（bits={sorted(scheme_rates(cfg, s))}・gop={scheme_gop(cfg, s)}）と違います"
+                                     "（μ はビット数の隣の点との差分なので、この設定で scripts/nack_calibrate.py を実行し直してください）")
+                out[name][(s.name, b)] = params
+    return out
 
 
 def main() -> None:
@@ -962,6 +1033,7 @@ def main() -> None:
             cfg = resume_config(args.resume, args.overrides)
             group_run_dir = None
     validate_schemes(cfg)
+    calibrations = load_calibrations(cfg)
     set_seed(cfg.seed)
     threads = limit_cpu_threads()
     print(f"CPU スレッド数: {threads}")
@@ -1062,10 +1134,11 @@ def main() -> None:
                     workers,
                     mp_context=multiprocessing.get_context("spawn"),
                     initializer=_init_worker,
-                    initargs=(cfg, tail, tail_dev, restorers, conditions, 1),
+                    initargs=(cfg, tail, tail_dev, restorers, conditions, 1, frozenset(), calibrations[target_name(target)]),
                 )
             else:
-                _init_worker(cfg, tail, tail_dev, restorers, conditions, reused_encodings=reused_encodings)
+                _init_worker(cfg, tail, tail_dev, restorers, conditions, reused_encodings=reused_encodings,
+                             nack_params=calibrations[target_name(target)])
 
             def submit(clip: int) -> tuple[list[int], dict]:
                 """クリップ clip の head を計算してタスクを投入し、(特徴の形状, タスクの番号 → Future) を返す。

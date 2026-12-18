@@ -12,7 +12,7 @@ Split Computing on Video Streams," IEEE Access, vol. 14, 2026.
 """
 
 from .coding import EncodedFrame, TemporalDecoder, TemporalEncoder
-from .nack import NACK_POLICIES, FrameReport, NackPolicy, build_nack_policy, estimate_damage
+from .nack import NACK_POLICIES, FrameReport, NackPolicy, RdoParams, build_nack_policy, estimate_damage, load_rdo_calibration
 from .packet import (
     AC_HEADER_BYTES,
     AC_TAIL_BYTES,
@@ -46,8 +46,10 @@ __all__ = [
     "NACK_POLICIES",
     "FrameReport",
     "NackPolicy",
+    "RdoParams",
     "build_nack_policy",
     "estimate_damage",
+    "load_rdo_calibration",
     "LossModel",
     "BernoulliLoss",
     "GilbertElliottLoss",

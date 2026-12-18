@@ -50,6 +50,12 @@ targets:
 #   RDC+Q30 / RDC+Q50 / RDC+Q70: quantile。それまでの全パケットから損失率 p̂ を推定し続け、落ちたパケット数が二項分布
 #             Bin(k, p̂) の 30% / 50% / 70% 分位点を超えたら NACK。ロス率が低いと 1 パケットでも NACK（元の RDC）、高いと
 #             普通に起きる程度のロスは許容する（しきい値がロス率に追従する）
+#   RDC+RDO : rdo。NACK したときの精度の得と送信量の損を、BD-rate の交換レート μ で比べて決める（RD 最適化）。
+#             損得の見積もりに、scripts/nack_calibrate.py で先に測った校正値（runs/nack_calibration）を使う
+#             この方式を入れて実行するときは、先に「実行する設定で」校正を済ませておく（校正値は bits ごとで、μ はビット数の
+#             隣の点との差分なので、bits が 2 / 4 / 6 / 8 のこの設定と 2 / 4 / 8 の nack_rdo では校正値が違う。違う bits で
+#             測った校正値だと packet_loss_sweep.py が開始前に止まる）:
+#               python scripts/nack_calibrate.py --config configs/packet_loss_ucf101_nack.yaml
 schemes:
   - {name: D+DZ, scheme: dpcm, p_quant: dz}                                                  # BD の基準（NACK なし）
   - {name: RDC, scheme: dpcm, p_quant: dz, rdc: true, nack: any}
@@ -71,6 +77,9 @@ schemes:
   - {name: RDC+Q30, scheme: dpcm, p_quant: dz, rdc: true, nack: quantile, nack_threshold: 0.3}
   - {name: RDC+Q50, scheme: dpcm, p_quant: dz, rdc: true, nack: quantile, nack_threshold: 0.5}
   - {name: RDC+Q70, scheme: dpcm, p_quant: dz, rdc: true, nack: quantile, nack_threshold: 0.7}
+  - {name: RDC+RDO, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_calibration: runs/nack_calibration}
+  - {name: RDC+RDO50, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_threshold: 0.5, nack_calibration: runs/nack_calibration}
+  - {name: RDC+RDO200, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_threshold: 2.0, nack_calibration: runs/nack_calibration}
 
 losses:
   - {name: bernoulli, p: 0.0, label: no_loss}

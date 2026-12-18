@@ -3,6 +3,7 @@
 import importlib.util
 import math
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -227,7 +228,7 @@ def test_rdc_recon_with_policies():
     feats = torch.stack([base + 0.01 * t * torch.randn(64, 28, 28) for t in range(30)])
     plain = _run(sweep, feats, p=0.0)
     assert plain.nacks == 0 and plain.forced_intra == 0
-    for nack in ("any", "keep_i", "count", "frame", "chain", "estimate", "excess", "damage", "quantile"):
+    for nack in ("any", "keep_i", "count", "frame", "chain", "estimate", "excess", "damage", "quantile"):  # rdo は校正値が要るので別に確かめる
         assert _run(sweep, feats, p=0.0, nack=nack).bytes == plain.bytes  # ロスなしではどれも同じ
     lossy = _run(sweep, feats)
     assert lossy.nacks > 0 and lossy.forced_intra > 0
@@ -249,8 +250,8 @@ def test_nack_config():
     assert {s.nack for s in rdcs} == set(NACK_POLICIES)  # 全ポリシーを含む
     assert all(s.feedback_delay == 1 for s in rdcs)
     assert [s.name for s in rdcs if s.rdc_fallback == "ref"] == ["RDC+NI", "RDC+F5+NI", "RDC+F10+NI"]
-    for s in rdcs:  # 設定の値で実際に作れる
-        build_nack_policy(s.nack, s.nack_threshold, s.nack_window)
+    for s in rdcs:  # 設定の値で実際に作れる（rdo は校正値の代わりに仮の値で）
+        build_nack_policy(s.nack, s.nack_threshold, s.nack_window, params=_rdo_params() if s.nack == "rdo" else None)
 
 
 @pytest.mark.parametrize("name", ["estimate", "excess"])
@@ -358,3 +359,245 @@ def test_resume_reads_old_runs_as_original_rdc(tmp_path):
     (tmp_path / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
     loaded = sweep.resume_config(tmp_path, [])
     assert [s.nack for s in loaded.schemes] == ["any", "any", "frame"]
+
+
+# --- rdo（RD 最適化の NACK ポリシー） --------------------------------------------------------
+
+
+def _rdo_params(**kw):
+    from splitcomp.temporal import RdoParams
+
+    base = dict(
+        damage_e=[0.0, 0.01, 0.1, 1.0],
+        damage_drop=[0.0, 0.001, 0.02, 0.3],
+        c_intra=1.0,
+        c_inter=0.1,
+        c_intra_hold=0.3,
+        rho_gap=[1, 2, 5, 29],
+        rho=[0.3, 0.4, 0.6, 0.9],
+        mu=20.0,
+    )
+    base.update(kw)
+    return RdoParams(**base)
+
+
+def _rdo(threshold=None, gop=30, delay=1, **kw):
+    return build_nack_policy("rdo", threshold, params=_rdo_params(**kw), gop=gop, delay=delay)
+
+
+def test_rdo_needs_calibration():
+    with pytest.raises(ValueError):
+        build_nack_policy("rdo")
+
+
+def test_rdo_compares_gain_and_cost():
+    """欠けが大きく参照し直す先があれば NACK、欠けが小さい・GoP の終わり際・ロスなしなら許容する。"""
+    p = _rdo()
+    assert not p.should_nack(_report(0, "I", k=100))  # ロスなし
+    assert not p.should_nack(_report(1, k=10, lost=1, frac=0.01))  # 小さな欠け: 得 μ·δ(0.001)·28 ≈ 0.06 < 損 (ρ(2) − ρ(1))/R̄ ≈ 0.31
+    p = _rdo()
+    p.should_nack(_report(0, "I", k=100))
+    assert p.should_nack(_report(1, k=10, lost=5, frac=0.5))  # 大きな欠け: 0 を参照し直す損（ρ(2) − ρ(1)）は小さい
+    p = _rdo()
+    for t in range(29):
+        p.should_nack(_report(t, "I" if t == 0 else "P", k=10))
+    assert not p.should_nack(_report(29, k=10, lost=5, frac=0.5))  # GoP の最後のフレーム: 次の I フレームが先に来る
+
+
+def test_rdo_scale_changes_aggressiveness():
+    """threshold（μ の倍率）が大きいほど NACK しやすい。0 に近いと NACK しない。"""
+    def nacks(threshold):
+        p = _rdo(threshold)
+        p.should_nack(_report(0, "I", k=100))
+        return p.should_nack(_report(1, k=10, lost=1, frac=0.1))
+
+    assert nacks(100.0) and not nacks(1e-3)
+
+
+def test_rdo_intra_cost_grows_with_loss_rate():
+    """参照し直す先が無い（I フレームにする）ときの損は、ロス率が高いほど（送り直した I フレームもまた欠けるので）大きい。"""
+    costs = []
+    for lost in (0, 5, 20):
+        p = _rdo()
+        p.sent, p.lost = 100, lost
+        costs.append(p.intra_cost(horizon=28, k_intra=100))
+    assert costs[0] < costs[1] < costs[2]
+    assert costs[0] == pytest.approx((1 - 0.3) / ((1 + 29 * 0.3) / 30))
+
+
+def test_rdo_i_frame_loss_tolerated_at_high_loss_rate():
+    """同じ I フレームの欠け（10%）でも、それまでのロス率が低いと NACK し、高いと許容する。
+
+    ロス率が高いと、送り直した I フレームも同じくらい欠ける見込みなので、参照し直しても得が無い（I フレームを送り直し続けない）。
+    """
+    def decide(lost_per_frame):  # 2 つ目の GoP の I フレームは直前の f̂ で補えるので e = c_intra_hold·ℓ
+        p = _rdo()
+        p.should_nack(_report(0, "I", k=100))
+        for t in range(1, 30):  # 1 つ目の GoP（ロス率 lost_per_frame / 10）
+            p.should_nack(_report(t, k=10, lost=lost_per_frame))
+        return p.should_nack(_report(30, "I", k=100, lost=10, frac=0.1))  # 2 つ目の GoP の先頭
+
+    assert decide(0)  # p̂ ≈ 0.02
+    assert not decide(3)  # p̂ ≈ 0.2
+
+
+def test_rdo_anchor_skips_broken_frames():
+    p = _rdo()
+    p.should_nack(_report(0, "I", k=100))
+    p.should_nack(_report(1, k=10))
+    assert p.should_nack(_report(2, k=10, lost=8, frac=0.8))
+    assert p.anchor(3) == 1  # 2 は NACK 済み
+    assert p.anchor(1) == 0
+
+
+def test_load_rdo_calibration(tmp_path):
+    import dataclasses
+    import json
+
+    from splitcomp.temporal import load_rdo_calibration
+
+    params = dataclasses.asdict(_rdo_params())
+    for name in ("a/x", "b/y"):
+        data = {"meta": {}, "targets": {name: {"4": dict(params, agreement=0.9, loss_curve={})}}}
+        (tmp_path / f"{name.replace('/', '_')}.json").write_text(json.dumps(data))
+    calib = load_rdo_calibration(tmp_path)
+    assert set(calib) == {"a/x", "b/y"} and calib["a/x"][4] == _rdo_params()
+    assert set(load_rdo_calibration(tmp_path / "a_x.json")) == {"a/x"}
+    (tmp_path / "a_x_copy.json").write_text((tmp_path / "a_x.json").read_text())
+    with pytest.raises(ValueError):
+        load_rdo_calibration(tmp_path)  # 同じ target が 2 つ
+
+
+def test_validate_rdo_schemes(tmp_path):
+    sweep = _load_sweep()
+
+    def check(cfg_kw=None, **kw):
+        cfg = PacketLossConfig(schemes=[TemporalSchemeConfig(name="X", **kw)], **(cfg_kw or {}))
+        sweep.validate_schemes(cfg)
+
+    check(rdc=True, nack="rdo", nack_calibration="c")
+    for bad in (
+        dict(rdc=True, nack="rdo"),  # 校正値が無い
+        dict(rdc=True, nack="frame", nack_calibration="c"),  # rdo 以外に校正値
+        dict(rdc=True, nack="rdo", nack_calibration="c", streams=2),
+        dict(rdc=True, nack="rdo", nack_calibration="c", rdc_fallback="ref"),
+        dict(rdc=True, nack="rdo", nack_calibration="c", nack_threshold=0),
+        dict(rdc=True, nack="rdo", nack_calibration="c", gop=10),
+    ):
+        with pytest.raises(SystemExit):
+            check(**bad)
+    for cfg_kw in ({"concealment": "zero"}, {"shuffle": False}):
+        with pytest.raises(SystemExit):
+            check(cfg_kw, rdc=True, nack="rdo", nack_calibration="c")
+
+
+def test_load_calibrations_checks_targets_and_bits(tmp_path):
+    import dataclasses
+    import json
+
+    sweep = _load_sweep()
+    params = dataclasses.asdict(_rdo_params(bits=[2, 4], gop=30))
+    data = {"meta": {}, "targets": {"resnet50/layer1": {"2": params, "4": params}}}
+    (tmp_path / "resnet50_layer1.json").write_text(json.dumps(data))
+    scheme = TemporalSchemeConfig(name="R", rdc=True, nack="rdo", nack_calibration=str(tmp_path))
+    cfg = PacketLossConfig(schemes=[TemporalSchemeConfig(name="D"), scheme], bits=[2, 4])
+    cfg.targets = [SimpleNamespace(model=SimpleNamespace(name="resnet50"), split_point="layer1")]
+    calib = sweep.load_calibrations(cfg)
+    assert set(calib["resnet50/layer1"]) == {("R", 2), ("R", 4)}
+    cfg.gop = 20
+    with pytest.raises(SystemExit):
+        sweep.load_calibrations(cfg)  # GoP が違う
+    cfg.gop = 30
+    cfg.bits = [2, 4, 8]
+    with pytest.raises(SystemExit):
+        sweep.load_calibrations(cfg)  # bits の一覧が違う（μ の差分が変わる）
+    cfg.bits = [2, 8]
+    with pytest.raises(SystemExit):
+        sweep.load_calibrations(cfg)  # 8 bit の校正値が無い
+    scheme.nack_calibration = str(tmp_path / "none")
+    with pytest.raises(SystemExit):
+        sweep.load_calibrations(cfg)  # ファイルが無い
+
+
+def test_rdc_recon_with_rdo():
+    """rdo: ロスなしでは元の符号化と同じ。μ が極端に小さければ NACK しない、大きければ NACK する。"""
+    sweep = _load_sweep()
+    torch.manual_seed(0)
+    base = torch.randn(64, 28, 28)
+    feats = torch.stack([base + 0.01 * t * torch.randn(64, 28, 28) for t in range(30)])
+    cfg = PacketLossConfig()
+
+    def run(p, threshold):
+        sc = TemporalSchemeConfig(name="x", rdc=True, nack="rdo", nack_threshold=threshold, nack_calibration="c")
+        acc = sweep._Accumulator(cfg.gop)
+        sweep._rdc_recon(feats, cfg, sc, 4, LossConfig("bernoulli", p), 0, 0, acc, nack_params=_rdo_params())
+        return acc
+
+    assert run(0.0, 1.0).bytes == _run(sweep, feats, p=0.0).bytes
+    assert run(0.05, 1e-6).nacks == 0
+    assert run(0.05, 1e6).nacks > 0
+
+
+def _load_calibrate(monkeypatch):
+    import sys
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    monkeypatch.delitem(sys.modules, "nack_calibrate", raising=False)
+    import nack_calibrate
+
+    return nack_calibrate
+
+
+def test_calibrate_helpers(monkeypatch):
+    import numpy as np
+
+    cal = _load_calibrate(monkeypatch)
+    # pava: 単調非減少に当てはめる（違反した隣どうしを重み付き平均）
+    assert cal.pava(np.arange(4), np.array([0.0, 2.0, 1.0, 3.0]), np.ones(4)).tolist() == [0.0, 1.5, 1.5, 3.0]
+    # μ = d ln R / dA（両側の点の差。一致率の差が小さすぎるときは下限）
+    mu = cal.exchange_rates([2, 4, 8], {2: 1.0, 4: math.e, 8: math.e**2}, {2: 0.5, 4: 0.75, 8: 0.75})
+    assert mu[2] == pytest.approx(4.0) and mu[4] == pytest.approx(2 / 0.25)
+    assert mu[8] == pytest.approx(1 / cal.MIN_AGREEMENT_DIFF)
+    # δ(e): (0, 0) から始まり単調非減少
+    rng = np.random.default_rng(0)
+    es = 10 ** rng.uniform(-4, 0, 500)
+    drops = 0.3 * es + rng.normal(0, 0.01, 500)
+    xs, ys = cal.damage_curve(es, drops)
+    assert xs[0] == 0 and ys[0] == 0 and all(np.diff(xs) > 0) and all(np.diff(ys) >= 0)
+
+
+def test_nack_rdo_config():
+    """packet_loss_ucf101_nack_rdo.yaml: RDC+RDO（倍率 0.5 / 1 / 2）を固定しきい値（F5 / F10）・元の RDC と比べる。"""
+    from splitcomp.config import load_config
+
+    configs = Path(__file__).resolve().parents[1] / "configs"
+    cfg = load_config(PacketLossConfig, configs / "packet_loss_ucf101_nack_rdo.yaml")
+    base = load_config(PacketLossConfig, configs / "packet_loss_ucf101_nack.yaml")
+    assert [s.name for s in cfg.schemes] == ["D+DZ", "RDC", "RDC+F5", "RDC+F10", "RDC+RDO", "RDC+RDO50", "RDC+RDO200"]
+    assert [s.nack_threshold for s in cfg.schemes if s.nack == "rdo"] == [None, 0.5, 2.0]
+    assert cfg.bits == [2, 4, 8] and cfg.targets == base.targets and cfg.seeds == base.seeds
+    sweep = _load_sweep()
+    sweep.validate_schemes(cfg)
+    sweep.validate_schemes(base)
+
+
+def test_rdo_intra_cost_is_a_fixed_point():
+    """π_I は π = f(π)（f: 損を base/(1 − π) としたときに送り直した I フレームがまた NACK される確率）の交点として求まる。
+
+    単純な反復では f が離散値で飛ぶため 2 つの値を行き来することがある（例: μ=5, p̂=0.1, k=5, H=15）。二分法なら、
+    f の飛びをはさむ点に収束し、その前後で f(π) − π の符号が変わる。
+    """
+    from splitcomp.temporal.nack import PI_INTRA_MAX
+
+    for mu in (5.0, 20.0, 100.0):
+        for lost in (2, 10, 30):
+            for k in (5, 30, 100):
+                for horizon in (5, 15, 28):
+                    p = _rdo(mu=mu)
+                    p.sent, p.lost = 100, lost
+                    base = (1 - p.params.rate(1)) / p.mean_rate
+                    pi = 1 - base / p.intra_cost(horizon, k)
+                    assert 0 <= pi <= PI_INTRA_MAX + 1e-12
+                    if 0 < pi < PI_INTRA_MAX - 1e-6:
+                        assert p._renack_prob(max(pi - 1e-4, 0), horizon, k) >= pi - 1e-4
+                        assert p._renack_prob(min(pi + 1e-4, PI_INTRA_MAX), horizon, k) <= pi + 1e-4

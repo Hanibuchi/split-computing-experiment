@@ -626,6 +626,7 @@ NACK しなかったロスは concealment（hold）で補ったまま、端末�
 | RDC+EB | `nack: excess`, `nack_threshold: 2`, `nack_window: 3` | 同じく p̂ を推定し、落ちたパケット数が k·p̂ + 2·√(k·p̂(1 − p̂)) を超えたら（バーストなど想定より多いロスだけ） |
 | RDC+M1 | `nack: damage`, `nack_threshold: 0.01` | 届いた値から推定した特徴の相対誤差を参照の連鎖に沿って足し、1% を超えたら（欠けた量ではなく影響で判断） |
 | RDC+Q30 / Q50 / Q70 | `nack: quantile`, `nack_threshold: 0.3 / 0.5 / 0.7` | それまでの全パケットから損失率 p̂ を推定し続け、落ちたパケット数が二項分布 Bin(k, p̂) の q 分位点を超えたら（しきい値がロス率に追従する） |
+| RDC+RDO（RDO50 / RDO200） | `nack: rdo`, `nack_calibration: runs/nack_calibration`（`nack_threshold: 0.5 / 2`） | NACK したときの精度の得が送信量の損を上回ったら。両者を BD-rate の交換レート μ で比べる（RD 最適化。下の「RDC+RDO」） |
 
 - k はそのフレームのデータパケット数です。クラウドはシーケンス番号から、落ちたパケットの数と割合を知っている前提です。
 - `nack_window` は p̂ を推定するフレーム数です。省くとポリシーの既定になります（estimate / excess は 3、quantile は `null`）。
@@ -649,6 +650,7 @@ NACK しなかったロスは concealment（hold）で補ったまま、端末�
 - RDC+M1 の誤差の推定は、欠けた要素を参照先・直前の f̂ で補う `concealment: hold` が前提です。hold 以外や restorer とは組み合わせられません。
 - any 以外のポリシーは、参照先をたどると NACK 済みのフレームがあるフレームには NACK を送りません。端末が自分で壊れたと推論できるので、重複を省きます。
   any は元の RDC と結果を一致させるため、落ちたフレームすべてに NACK を送ります。
+- RDC+RDO は校正値が要ります。先に `scripts/nack_calibrate.py` を実行してください（下の「RDC+RDO」）。
 - 結果の列: `nack`, `nack_threshold`（実際に使ったしきい値。設定で省いたときはポリシーの既定値）, `nack_window`, `rdc_fallback`。
   効果は `forced_intra_per_frame`（I フレームで送り直した割合）と `bytes_per_frame` で見ます。
 
@@ -666,6 +668,9 @@ NACK しなかったロスは concealment（hold）で補ったまま、端末�
 - `packet_loss_ucf101_nack_adaptive.yaml`: ロス率に追従する RDC+Q30 / Q50 / Q70 を、固定しきい値の RDC+F5・元の RDC・D+DZ と
   比べます。最適な q がロス率によらず 1 つに決まるかを確かめるのが目的です。固定しきい値が効かなくなる低ロス
   （Bernoulli 0.002 / 0.01）も入れています。ビット数は 2 / 4 / 8 です。
+- `packet_loss_ucf101_nack_rdo.yaml`: RDC+RDO（倍率 0.5 / 1 / 2）を、固定しきい値の RDC+F5 / F10・元の RDC・D+DZ と比べます。
+  RDC+RDO が、どのロス率・モデルでもその条件で一番良い F に近いかと、倍率 1 が最良か（倍率もロス率に依存しないか）を確かめます。
+  先に校正が要ります（下の「RDC+RDO」）。
 
 ```bash
 python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_nack.yaml
@@ -673,6 +678,51 @@ python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_nack.yam
 CONFIG=configs/packet_loss_ucf101_nack.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch
 CONFIG=configs/packet_loss_ucf101_nack_tune.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch   # 絞り込み
 CONFIG=configs/packet_loss_ucf101_nack_adaptive.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch   # RDC+Q
+# RDC+RDO: 校正（target ごと）が全て終わってから評価を投げる
+CONFIG=configs/packet_loss_ucf101_nack_rdo.yaml sbatch --array=0-3 scripts/slurm/nack_calibrate.sbatch
+CONFIG=configs/packet_loss_ucf101_nack_rdo.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch
+```
+
+##### RDC+RDO: 精度の得と送信量の損を BD-rate の交換レートで比べる
+
+固定しきい値（F5 など）も分位点（Q50 など）も、最適な値はロス率やモデルで変わります（nack_tune では RN-L1・p=0.1 で F10 が最良、
+F5 は +84%。RDC+Q は RN-L1 では良いが Eff-S4 で負ける）。そこで RDC+RDO では、NACK するかを「その NACK で BD-rate が良くなるか」で直接決めます。
+
+- **評価関数からの導き方**: BD-rate は同じ一致率を得るのに要る ln R の差です。そこで、各ビット数の点で J = ln R − μ·A を小さくします。
+  μ = d ln R / dA は、ロスなしの R–A 曲線のそのビット数での傾きです（ビット数を上げて一致率を「買う」ときの値段）。
+  NACK で J が下がるなら NACK します（動画符号化の RDO で λ を QP から決めるのと同じ考え方）。
+- **精度の得**: NACK が届く t + d から GoP の終わりまでの H フレームが、壊れていない参照に切り替わる分です。
+  欠けたずれを相対誤差 e = ‖f̂ᶜ − f̂ᴱ‖² / ‖f̂ᴱ‖² で表します（e ≈ c·ℓ。ℓ は欠けた要素の割合で、c は I / P フレームごとの係数）。
+  hold では e が参照の連鎖に沿って足されていくので、一致率の低下 δ(e) を校正しておき、許容したときと NACK したときの δ の差を足します。
+  これから届くフレームの欠けの見込み c_P·p̂ も毎フレーム足します（p̂ はそのクリップで推定し続けるパケット損失率）。
+- **送信量の損**（I フレームの送信量を 1 とした単位）: 参照し直す先が残っていれば、参照の距離が延びた分 ρ(g) − ρ(1) です。
+  残っていなければ（I フレームにする）(1 − ρ(1)) / (1 − π_I) です。
+  π_I は送り直した I フレームもまた欠けて NACK される確率で、p̂ の二項分布から求めます（π_I は損に依存するので、π_I = f(π_I) を二分法で解きます）。ロス率が高いほど損が膨らむので、
+  I フレームを送り直し続ける失敗（RN-L1・p=0.1 で F5 でも 82% が I フレーム）を自然に避けます。
+- **ロス率ごとに調整する変数はありません**。`nack_threshold` は μ に掛ける倍率（既定 1）で、1 からずらすのは感度の確認用です。
+- **前提**: `concealment: hold`・`shuffle: true`・restorer なし・`streams: 1`・`rdc_fallback: intra`・方式ごとの `gop` なし（`validate_schemes` が確かめます）。
+  将来の NACK は π_I でしか見ない一手先の判断で、BD-rate（曲線全体の指標）を点ごとの J で近似しています。
+  バーストロス（GE）では二項分布の π_I が外れます。また、p̂ はクリップ（30 フレーム）ごとに推定し直します。
+
+校正値（モデル × ビット数ごと）は `scripts/nack_calibrate.py` で測ります。評価用の 30 本とは重ならない別のクリップ
+（`selection: random`）を使います。
+
+| 校正値 | 測り方 |
+|---|---|
+| δ(e)、c_I / c_P | GoP 先頭の I フレームと等間隔の P フレーム 5 枚に、要素をランダムに割合 ℓ（0.5%〜40%）だけ落として hold で復号する。そのフレームから GoP の終わりまでの一致率の低下を測り、e ごとに平均して単調にする。c_I はクリップ先頭の I フレーム（欠けは 0 で埋まる）の係数 |
+| c_I(hold) | 同じ P フレームの位置を I フレームで送り直し、同じ欠け方で欠けた要素を直前の f̂ で補ったときの係数。強制 I フレームと 2 つ目以降の GoP の先頭に使う（c_I より桁で小さい） |
+| ρ(g) | P フレーム t が t − g のロスなしの復元値を参照したときの送信量 / I フレームの送信量（g = 1〜29）。標本のばらつきで逆転しないよう、g について単調にする |
+| μ | ロスなしの送信量と一致率の、隣のビット数との差分 d ln R / dA（一致率が頭打ちで差が 0.001 未満なら 0.001 とみなす） |
+
+出力は `runs/nack_calibration/<モデル名>_<分割点>.json` です。方式の `nack_calibration` にこのフォルダを指定すると、
+中の JSON をすべて読みます。JSON の `loss_curve` には、1 フレームで欠けた割合 ℓ → 一致率 a_b(ℓ) の表も入っています（確認用）。
+μ はビット数の隣の点との差分なので、評価の `bits` を変えたら校正し直してください。校正値には測ったときの bits と GoP 長が入っていて、
+評価の設定と違えば `packet_loss_sweep.py` が開始前に止まります（例: bits 2 / 4 / 6 / 8 の `packet_loss_ucf101_nack.yaml` で RDC+RDO を
+走らせるなら、その設定で校正し直す）。同じ target の JSON がフォルダに 2 つあっても止まります。
+
+```bash
+python scripts/nack_calibrate.py --config configs/packet_loss_ucf101_nack_rdo.yaml                      # 全 target
+python scripts/nack_calibrate.py --config configs/packet_loss_ucf101_nack_rdo.yaml --target 1 --clips 2  # 動作確認
 ```
 
 Slurm を使わずに直接実行したときだけ、`python scripts/packet_loss_plot.py runs/<実行フォルダ>` を手で実行します。

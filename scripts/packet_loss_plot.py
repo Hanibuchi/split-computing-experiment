@@ -46,7 +46,7 @@ from splitcomp.temporal.paper_values import KEYS, LABEL  # noqa: E402
 SCHEMES = ["F+Sym", "D+Sym", "D+DZ", "D+DZ+QA", "D+DZ+R", "D+DZ+S2", "D+DZ+S5", "RDC", "RDC3",
            "RDC+KI", "RDC+NI", "RDC+N1", "RDC+N3", "RDC+F2", "RDC+F5", "RDC+F10", "RDC+F20",
            "RDC+F5+NI", "RDC+F10+NI", "RDC+C5", "RDC+C10", "RDC+E", "RDC+EB", "RDC+M1",
-           "RDC+Q30", "RDC+Q50", "RDC+Q70", "SDC", "SDC3",
+           "RDC+Q30", "RDC+Q50", "RDC+Q70", "RDC+RDO", "RDC+RDO50", "RDC+RDO200", "SDC", "SDC3",
            "D+DZ+FEC10", "D+DZ+FEC25",
            "D+DZ+G10", "D+DZ+G5", "D+DZ+ARQ1", "D+DZ+ARQ", "H264", "D+DZ+Cmax", "D+DZ+QI", "D+DZ+QI0.5", "D+DZ+QI2"]
 SCHEME_STYLE = {
@@ -79,6 +79,10 @@ SCHEME_STYLE = {
     "RDC+Q30": {"color": "#3949ab", "marker": "<", "linestyle": ":"},
     "RDC+Q50": {"color": "#3949ab", "marker": "o"},
     "RDC+Q70": {"color": "#3949ab", "marker": ">", "linestyle": "--"},
+    # rdo（精度の得と送信量の損を BD-rate の交換レート μ で比べる。50 / 200 は μ の倍率 0.5 / 2）
+    "RDC+RDO": {"color": "#f4511e", "marker": "*"},
+    "RDC+RDO50": {"color": "#f4511e", "marker": "<", "linestyle": ":"},
+    "RDC+RDO200": {"color": "#f4511e", "marker": ">", "linestyle": "--"},
     # SDC（ロス報告でクラウドの f̂ に合わせる差分符号化）
     "SDC": {"color": "#d32f2f", "marker": "P"},
     "SDC3": {"color": "#d32f2f", "marker": "*", "linestyle": "--"},
