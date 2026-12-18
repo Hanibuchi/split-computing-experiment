@@ -152,7 +152,7 @@ Video Streams"（IEEE Access 2026）の方式を、パケットロスのある�
   この設定のままそれになります。
 - **入れない方式**:
   - ARQ: 再送を待てるなら TCP で送ればよく、遅延を扱わないこの実験では比較として不適切
-  - H264: 画像用の符号化器を中間特徴に流用したもので、有力な比較相手ではない。点がビット数でなく QP なので BD-rate / BD-agreement の表・図に入らず、スライス単位で落ちるので shuffle も効かない
+  - H264: 画像用の符号化器を中間特徴に流用したもので、有力な比較相手ではない。点がビット数でなく QP なのでビット数ごとの表・図（一致率の表・agreement_vs_loss など）に並ばず、スライス単位で落ちるので shuffle も効かない
   - 多系列（+S2 / +S5）
   - +QA
   - NACK ポリシーの各方式
@@ -462,10 +462,30 @@ python scripts/packet_loss_plot.py runs/packet_loss_ucf101_merged
 - RDC・ARQ はロスなしでは D+DZ と同じ送信になるので、ロスなしの行は 0 になる
 
 結果は `figures/summary.md` の「D+DZ を基準にした BD-rate / BD-agreement」の節（損失の系列ごとの表。Gilbert はバースト長ごと。末尾に、計算できた条件だけの単純平均の行と、その件数「計算できた数/条件数」の行）と、
-`figures/bd_vs_D+DZ.csv`（列: `model, loss, loss_model, loss_p, burst_len, loss_family, scheme, num_points, bd_rate, bd_agreement`）に出る。
+`figures/bd_vs_D+DZ.csv`（列: `model, loss, loss_model, loss_p, burst_len, loss_family, scheme, num_points, bd_rate, bd_agreement, side`）に出る。
+`side` は、BD-rate の補間に使う点で一致率の範囲が D+DZ と重ならないときの向き（`above` = その方式の最低の一致率が D+DZ の最高以上、`below` = その逆、重なれば空）。
 `loss_family` は損失の系列（`bernoulli` / `gilbert(L=4)` のように Gilbert はバースト長ごと / `frame`）で、表と図はこの系列ごとに分ける。
 `num_points` は比べた方式の点の数（BD-rate で頭打ちの点を除く前）。ロスなしの行の `loss_model` は設定どおり（通常 `bernoulli`）。
 損失率の高いところでは平均に使えた条件が少ないことがあるので、「件数」の行も合わせて見ること。
+
+##### 条件を平均したまとめ（卒論の本文用）: `bd_summary.png` / `bd_summary.md` / `rate_vs_agreement_mean.png`
+
+12 条件 × 損失条件 × 方式の図を全部並べると多すぎるので、条件について平均したまとめも出す。
+損失ありの主な指標は **BD-agreement**、BD-rate はロスなし（圧縮効率）だけに使う。
+
+- 損失ありの BD-rate は、D+DZ がロスの伝搬で一致率が頭打ちになり、ほかの方式の一致率の範囲と重ならない組が多い
+  （例: Gilbert p=0.1 で RDC の 2 bit の一致率が D+DZ の 8 bit より高い）。計算できた条件だけで平均すると、
+  大きく勝った条件を捨てた偏った値になる。BD-agreement は送信量の範囲が重なればよいので、ほぼ全ての組で計算できる
+- BD-agreement の注意: 送信量（対数）が D+DZ と重なる区間だけで平均するので、比べる区間は方式によって違う
+  （F+Sym は送信量が多く、D+DZ の範囲の高い側だけで比べる）
+- `bd_summary.png`: 横軸 = 損失率（等間隔に置く）、縦軸 = D+DZ 基準の BD-agreement の条件平均、帯 = 条件間の 95% 信頼区間（t 分布）、
+  列 = 損失の系列（Bernoulli / Gilbert のバースト長ごと）
+- `bd_summary.md`: BD-agreement の平均 ± 標準偏差（損失あり）、ロスなしの BD-rate、参考として損失ありの BD-rate
+  （「平均（計算できた数/条件数）」に、D+DZ を一致率の全域で上回った条件数 ↑k・下回った条件数 ↓k を付ける）。
+  各行で最も良い平均を太字にする（全条件で計算できた方式だけ）
+- `rate_vs_agreement_mean.png`: 送信量を 1 要素あたりのビット数（送信量 × 8 / 特徴の要素数）にそろえ、(方式, ビット数) ごとに
+  条件について平均した rate–agreement 曲線。パネルはロスなし・Bernoulli p=0.05・Gilbert p=0.05（L=3 があれば L=3）。
+  その損失条件で全ての条件がそろっている点だけを使う
 
 ```python
 import pandas as pd

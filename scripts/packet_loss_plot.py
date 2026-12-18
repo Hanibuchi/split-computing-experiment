@@ -7,9 +7,13 @@
     dpcm_vs_fd.png                      D+DZ と F+Sym の一致率の差（0 を下回ると DPCM が負ける）
     gop_curve_<条件>.png                GoP 内の位置ごとの一致率と特徴 MSE（ロスの伝搬）
     rate_vs_agreement.png               送信量（パケットごとにエントロピー符号化した実際の送信量）と一致率
+    rate_vs_agreement_mean.png          要素あたりのビット数と一致率を条件について平均した曲線（代表の損失条件 3 つ）
     loss_rate_check.png                 指定した損失率と実際のパケット損失率
     clamp_rate.png                      ロスなしで、P フレームのインデックスが範囲の端に飽和した割合（列 clamp_rate がある結果のみ）
     bd_vs_D+DZ.csv                      D+DZ を基準にした BD-rate [%] / BD-agreement [pt]（条件 × 損失条件 × 方式）
+    bd_summary.png / bd_summary.md      卒論の本文用のまとめ: 横軸 = 損失率の BD-agreement（条件平均と 95% 信頼区間、列 = 損失の系列）と、
+                                        BD-agreement の平均 ± 標準偏差の表・ロスなしの BD-rate の表・損失ありの BD-rate（参考、
+                                        D+DZ と一致率の範囲が重ならなかった条件の数付き）
     burst_length.png                    Gilbert のバースト長が 2 つ以上あるとき: 横軸 = バースト長（左端は Bernoulli）の BD 値
     summary.md                          ロスなしの表、損失の系列ごとの表、DPCM が FD を下回る損失率、BD-rate / BD-agreement の表、
                                         バースト長ごとの BD-rate / BD-agreement の表
@@ -602,10 +606,29 @@ def bd_agreement(rate1, acc1, rate2, acc2) -> float:
     return d * 100 if np.isfinite(d) else np.nan
 
 
+def agreement_side(rate1, acc1, rate2, acc2) -> str:
+    """BD-rate の補間に使う点（_efficient の後）で、曲線 2 の一致率の範囲が曲線 1（基準）と重ならないときの向き。
+
+    "above": 曲線 2 の最低の一致率が基準の最高以上（例: 損失ありで、RDC の 2 bit が D+DZ の 8 bit より良い）。
+    "below": その逆。重なる（または点が足りない）ときは ""。
+    損失ありの BD-rate が空欄になるのはほとんどこの場合で、空欄を除いて平均すると大勝ち・大負けの条件を捨てて偏るので、件数を別に数える。
+    """
+    _, a1 = _efficient(rate1, acc1)
+    _, a2 = _efficient(rate2, acc2)
+    if len(a1) < 2 or len(a2) < 2:
+        return ""
+    if a2.min() >= a1.max():
+        return "above"
+    if a2.max() <= a1.min():
+        return "below"
+    return ""
+
+
 def bd_table(df: pd.DataFrame, anchor: str = ANCHOR) -> pd.DataFrame:
     """(条件, 損失条件, 方式) ごとに、同じ条件・損失条件の anchor に対する BD-rate / BD-agreement を求める。
 
-    列: model, loss, loss_model, loss_p, burst_len, loss_family, scheme, num_points, bd_rate, bd_agreement。
+    列: model, loss, loss_model, loss_p, burst_len, loss_family, scheme, num_points, bd_rate, bd_agreement, side。
+    side は一致率の範囲が anchor と重ならないときの向き（agreement_side。"above" / "below" / ""）。
     anchor が結果に無ければ空。
     """
     if anchor not in set(df.scheme):
@@ -622,7 +645,8 @@ def bd_table(df: pd.DataFrame, anchor: str = ANCHOR) -> pd.DataFrame:
                 continue
             args = (base.rate_kb_per_frame, base.agreement, c.rate_kb_per_frame, c.agreement)
             rows.append({"model": model, "loss": loss, "loss_model": g.loss_model.iloc[0], "loss_p": g.loss_p.iloc[0],
-                         "burst_len": g.burst_len.iloc[0], "loss_family": g.loss_family.iloc[0], "scheme": s, "num_points": len(c), "bd_rate": bd_rate(*args), "bd_agreement": bd_agreement(*args)})
+                         "burst_len": g.burst_len.iloc[0], "loss_family": g.loss_family.iloc[0], "scheme": s, "num_points": len(c), "bd_rate": bd_rate(*args), "bd_agreement": bd_agreement(*args),
+                         "side": agreement_side(*args)})
     t = pd.DataFrame(rows)
     if not t.empty:
         t["model"] = pd.Categorical(t["model"], categories=df["model"].cat.categories, ordered=True)
@@ -934,6 +958,196 @@ def plot_burst_length(bd: pd.DataFrame, out_dir: Path) -> None:
     save(fig, out_dir / "burst_length.png")
 
 
+# ---------------------------------------------------------------- 条件を平均したまとめ（卒論の本文用）
+#
+# 12 条件 × 損失条件 × 方式の図を全部並べると多すぎるので、条件（モデルと分割点）について平均した図と表を作る。
+#   bd_summary.png               横軸 = 損失率、縦軸 = BD-agreement の条件平均（帯 = 条件間の 95% 信頼区間）、列 = 損失の系列
+#   rate_vs_agreement_mean.png   要素あたりのビット数 → 一致率の条件平均（BD 値が何を要約しているかを見せる補助の図）
+#   bd_summary.md                BD-agreement の平均 ± 標準偏差の表（損失あり）と、ロスなしの BD-rate の表
+# 損失ありの主な指標は BD-agreement。BD-rate は損失ありだと、方式の一致率の範囲が D+DZ（ロスの伝搬で頭打ち）と重ならず
+# 計算できない組が多く、空欄を除いた平均は偏るので、ロスなし（圧縮効率）だけに使う。
+
+#: rate_vs_agreement_mean.png に並べる代表の損失条件（結果にある最初の 3 つ）
+MEAN_CURVE_LOSSES = ["no_loss", "bernoulli(p=0.05)", "gilbert(p=0.05,L=3)", "gilbert(p=0.05,L=4)", "gilbert(p=0.05,L=2)"]
+
+# t 分布の 97.5% 点（自由度 1〜30）。scipy に依存しないよう表で持つ。31 以上は正規分布の 1.96 で近似する
+_T975 = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131,
+         2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042]
+
+
+def ci95(v: pd.Series) -> float:
+    """平均の 95% 信頼区間の半幅（t 分布）。値が 2 個未満なら NaN。"""
+    v = pd.Series(v).dropna()
+    n = len(v)
+    if n < 2:
+        return np.nan
+    t = _T975[n - 2] if n - 1 <= len(_T975) else 1.96
+    return float(t * v.std(ddof=1) / math.sqrt(n))
+
+
+def plot_bd_summary(bd: pd.DataFrame, out_dir: Path) -> None:
+    """横軸 = 損失率、縦軸 = D+DZ 基準の BD-agreement（条件平均、帯 = 95% 信頼区間）、列 = 損失の系列、線 = 方式。"""
+    fams = loss_families(bd)
+    if not fams:
+        return
+    shown = [s for s in SCHEMES if s in set(bd.scheme)]
+    fig, axes = plt.subplots(1, len(fams), figsize=(3.0 * len(fams), 3.0), sharey=True, squeeze=False)
+    for j, f in enumerate(fams):
+        ax = axes[0, j]
+        sub = by_family(bd, f)
+        ax.axhline(0, color=SCHEME_STYLE[ANCHOR]["color"], linewidth=1.0, linestyle=":")  # 基準（D+DZ）
+        # 損失率は 0, 0.01, 0.05, 0.1 のように偏って並ぶので、目盛りが重ならないよう等間隔に置く（横軸は順序だけを表す）
+        ps = sorted(sub.loss_p.unique())
+        pos = {p: i for i, p in enumerate(ps)}
+        for s in shown:
+            g = sub[sub.scheme == s].groupby("loss_p")["bd_agreement"]
+            mean, half = g.mean(), g.apply(ci95)
+            x = [pos[p] for p in mean.index]
+            style = SCHEME_STYLE.get(s, {})
+            ax.plot(x, mean.values, **style)
+            ax.fill_between(x, mean - half, mean + half, color=style.get("color"), alpha=0.10, linewidth=0)
+        ax.set_xticks(range(len(ps)), [f"{p:g}" for p in ps])
+        ax.set_title(family_label(f))
+        ax.set_xlabel("loss probability p")
+        if j == 0:
+            ax.set_ylabel(f"BD-agreement vs. {ANCHOR} [pt]")
+    handles = [plt.Line2D([], [], **SCHEME_STYLE.get(s, {}), label=s) for s in shown]
+    handles.append(plt.Line2D([], [], color=SCHEME_STYLE[ANCHOR]["color"], linestyle=":", label=f"{ANCHOR} (= 0)"))
+    fig.tight_layout()
+    ncol = min(len(handles), 5)
+    fig.legend(handles=handles, loc="lower center", ncol=ncol, bbox_to_anchor=(0.5, 1.0))
+    n = bd.model.nunique()
+    fig.suptitle(f"BD-agreement vs. {ANCHOR}: mean over {n} conditions (band: 95% CI across conditions)",
+                 y=1.0 + 0.07 * (1 + (len(handles) - 1) // ncol) + 0.02, va="bottom")
+    save(fig, out_dir / "bd_summary.png")
+
+
+def plot_rate_vs_agreement_mean(df: pd.DataFrame, out_dir: Path) -> None:
+    """要素あたりのビット数 → 一致率を、条件について平均した曲線（点 = ビット数）。パネル = 代表の損失条件。
+
+    送信量は条件（特徴の大きさ）で何十倍も違うので、1 要素あたりのビット数（送信量 × 8 / 特徴の要素数）にそろえてから平均する。
+    全ての条件がそろっている (方式, ビット数) の点だけを使う（欠けた条件があると平均する条件が点ごとに変わるため）。
+    H264（点が QP）は除く。
+    """
+    t = df[df.bits.notna()]
+    losses = [l for l in MEAN_CURVE_LOSSES if l in set(t.loss)][:3]
+    if not losses:
+        return
+    t = t.assign(bpe=t.rate_kb_per_frame * 1024 * 8 / t.num_elements)
+    shown = [s for s in SCHEMES if s in set(t.scheme)]
+    fig, axes = plt.subplots(1, len(losses), figsize=(3.4 * len(losses), 3.0), sharey=True, squeeze=False)
+    for j, loss in enumerate(losses):
+        ax = axes[0, j]
+        n_all = t.loc[t.loss == loss, "model"].nunique()  # この損失条件にある条件の数（損失条件ごとに数える）
+        g = (t[t.loss == loss].groupby(["scheme", "bits"], observed=True)
+             .agg(bpe=("bpe", "mean"), agreement=("agreement", "mean"), n=("model", "nunique")).reset_index())
+        g = g[g.n == n_all]
+        for s in shown:
+            c = g[g.scheme == s].sort_values("bits")
+            if not c.empty:
+                ax.plot(c.bpe, c.agreement, **SCHEME_STYLE.get(s, {}))
+        ax.set_xscale("log", base=2)
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
+        ax.set_title(f"{short_loss(loss)} ({n_all} conditions)")
+        ax.set_xlabel("rate [bit / element]")
+        if j == 0:
+            ax.set_ylabel("agreement (mean)")
+    handles = [plt.Line2D([], [], **SCHEME_STYLE.get(s, {}), label=s) for s in shown]
+    fig.tight_layout()
+    ncol = min(len(handles), 7)
+    fig.legend(handles=handles, loc="lower center", ncol=ncol, bbox_to_anchor=(0.5, 1.0))
+    fig.suptitle("Rate vs. agreement, mean over conditions (points: bits; only points present in every condition)",
+                 y=1.0 + 0.07 * (1 + (len(handles) - 1) // ncol) + 0.02, va="bottom")
+    save(fig, out_dir / "rate_vs_agreement_mean.png")
+
+
+def _spread_cell(v: pd.Series, best: bool, digits: int = 1) -> str:
+    """平均 ± 標準偏差のセル（計算できない条件があれば件数も付ける）。best なら平均を太字。"""
+    n, total = int(v.notna().sum()), len(v)
+    if n == 0:
+        return f"– (0/{total})"
+    m = f"{v.mean():+.{digits}f}"
+    cell = (f"**{m}**" if best else m) + (f" ± {v.std(ddof=1):.{digits}f}" if n >= 2 else "")
+    return cell + ("" if n == total else f" ({n}/{total})")
+
+
+def bd_summary_table(bd: pd.DataFrame, value: str, losses: list[str]) -> str:
+    """行 = 損失条件、列 = 方式で、条件平均 ± 標準偏差を並べた Markdown の表。
+
+    各行で最も良い平均を太字にする。太字の候補は全ての条件で計算できた方式だけ（一部の条件だけの平均とは比べない）。
+    """
+    cols = [s for s in SCHEMES if s in set(bd.scheme)]
+    better = min if value == "bd_rate" else max
+    lines = ["| 損失条件 | " + " | ".join(cols) + " |", "|---|" + "---|" * len(cols)]
+    for loss in losses:
+        sub = bd[bd.loss == loss]
+        if sub.empty:
+            continue
+        series = {c: sub.loc[sub.scheme == c, value] for c in cols}
+        full = [c for c in cols if len(series[c]) and series[c].notna().all()]
+        top = better(series[c].mean() for c in full) if full else None
+        cells = [_spread_cell(series[c], c in full and series[c].mean() == top) for c in cols]
+        lines.append(f"| {short_loss(loss)} | " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def side_count_table(bd: pd.DataFrame, losses: list[str]) -> str:
+    """損失ありの BD-rate の参考表: 平均（計算できた条件だけ）と、一致率の範囲が D+DZ と重ならなかった条件の数。
+
+    セル = 「平均 (計算できた数/条件数)」に、D+DZ を全域で上回った条件数 ↑k・下回った条件数 ↓k を付ける。
+    """
+    cols = [s for s in SCHEMES if s in set(bd.scheme)]
+    side = bd["side"] if "side" in bd else pd.Series("", index=bd.index)
+    lines = ["| 損失条件 | " + " | ".join(cols) + " |", "|---|" + "---|" * len(cols)]
+    for loss in losses:
+        sub = bd[bd.loss == loss]
+        if sub.empty:
+            continue
+        cells = []
+        for c in cols:
+            m = sub.scheme == c
+            v = sub.loc[m, "bd_rate"]
+            n, total = int(v.notna().sum()), int(m.sum())
+            cell = (f"{v.mean():+.0f}" if n else "–") + f" ({n}/{total})"
+            up, down = int((side[sub.index][m] == "above").sum()), int((side[sub.index][m] == "below").sum())
+            cell += (f" ↑{up}" if up else "") + (f" ↓{down}" if down else "")
+            cells.append(cell)
+        lines.append(f"| {short_loss(loss)} | " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def write_bd_summary(bd: pd.DataFrame, path: Path) -> None:
+    """卒論の本文用の表（bd_summary.md）: 損失ありの BD-agreement、ロスなしの BD-rate、損失ありの BD-rate（参考）。"""
+    if bd.empty:
+        return
+    losses = loss_order(bd)
+    lossy = [l for l in losses if bd.loc[bd.loss == l, "loss_p"].iloc[0] > 0]
+    n = bd.model.nunique()
+    parts = ["# BD-agreement / BD-rate のまとめ（条件について平均）", "",
+             f"基準は {ANCHOR}。値は {n} 条件（モデルと分割点）ごとに求めた BD 値の平均 ± 標準偏差（条件間のばらつき）。"
+             "各行で最も良い平均を太字にする（全条件で計算できた方式だけ）。図は bd_summary.png（帯は平均の 95% 信頼区間）。条件ごとの値は summary.md と "
+             f"bd_vs_{ANCHOR}.csv。", ""]
+    if lossy:
+        parts += ["## BD-agreement [pt]（損失あり。正 = 同じ送信量で D+DZ より一致率が高い）", "",
+                  "送信量（対数）が D+DZ と重なる区間で平均した一致率の差。送信量の範囲が重なればよいので、ほぼ全ての組で計算できる。"
+                  "重なる区間は方式によって違う（F+Sym は送信量が多いので、D+DZ の範囲の高い側だけで比べることになる）。", "",
+                  bd_summary_table(bd, "bd_agreement", lossy), ""]
+    if "no_loss" in losses:
+        parts += ["## BD-rate [%]（ロスなし。負 = 同じ一致率を D+DZ より少ない送信量で得る）", "",
+                  "ロスなしでの圧縮効率（差分を取らない F+Sym、dead-zone を使わない D+Sym、FEC のパリティや短い GoP の送信量のコスト）。", "",
+                  bd_summary_table(bd, "bd_rate", ["no_loss"]), ""]
+    if lossy:
+        parts += ["## 参考: 損失ありの BD-rate [%]", "",
+                  "損失ありでは BD-rate を主な指標にしない。D+DZ はロスの伝搬で一致率が頭打ちになり、"
+                  "ほかの方式の一致率の範囲と重ならない組（BD-rate を計算できない組）が多いため。"
+                  "その多くは「その方式の最も少ないビット数でも D+DZ の最も多いビット数より一致率が高い」場合なので、"
+                  "計算できた条件だけの平均は、大きく勝った条件を捨てた偏った値になる。"
+                  "セルは「平均（計算できた数/条件数）」、↑k は D+DZ を一致率の全域で上回った条件の数、↓k は下回った条件の数（↑↓ 以外の欠けは、頭打ちの点を除いた後に点が 2 個未満になった組）。", "",
+                  side_count_table(bd, lossy), ""]
+    path.write_text("\n".join(parts), encoding="utf-8")
+    print(f"  {path}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("run_dir", type=Path, help="results.csv のある実行フォルダ（merge_results.py の出力など）")
@@ -961,6 +1175,7 @@ def main() -> None:
     if gop is not None:
         plot_gop_curves(gop, out_dir, args.bits)
     plot_rate_vs_agreement(df, out_dir)
+    plot_rate_vs_agreement_mean(df, out_dir)
     if has_loss:
         plot_loss_rate_check(df, out_dir)
     plot_clamp_rate(df, out_dir)
@@ -969,6 +1184,8 @@ def main() -> None:
         bd.to_csv(out_dir / f"bd_vs_{ANCHOR}.csv", index=False)
         print(f"  {out_dir / f'bd_vs_{ANCHOR}.csv'}")
         plot_burst_length(bd, out_dir)
+        plot_bd_summary(bd, out_dir)
+        write_bd_summary(bd, out_dir / "bd_summary.md")
     else:
         print(f"  {ANCHOR} の結果が無いので、BD-rate / BD-agreement は出しません")
     write_summary(df, diff, args.run_dir, out_dir / "summary.md", bd)
