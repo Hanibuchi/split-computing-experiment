@@ -14,7 +14,7 @@ tail に渡す（例: D+DZ+R）。方式に streams: n を指定すると、P �
 NACK として返し（feedback_delay フレーム後に端末に届く）、端末はクラウド側で壊れていないフレームを参照して符号化する
 （例: D+DZ+RPS / D+DZ+RPS3）。フィードバックは壊れたフレームの番号だけなので、端末→クラウドの送信量は増えない。
 どのフレームを NACK するかは nack（NACK ポリシー。splitcomp.temporal.nack）で選べる: 元の any は 1 パケットでも落ちたら NACK し、
-keep_i / count / frame / chain / estimate / excess / damage / quantile は少しのロスを許容する（既定は frame でしきい値 5%。D+DZ+RPS+F5 と同じ）（例: D+DZ+RPS+KI / D+DZ+RPS+C5 / D+DZ+RPS+Q50。
+keep_i / count / frame / chain / estimate / excess / damage / quantile は少しのロスを許容する（既定は frame でしきい値 5%。どの設定でも D+DZ+RPS はこれで、any は D+DZ+RPS+ANY）（例: D+DZ+RPS+KI / D+DZ+RPS+C5 / D+DZ+RPS+Q50。
 configs/packet_loss_ucf101_nack.yaml）。rdo は精度の得と送信量の損を BD-rate の交換レートで比べて決め、
 scripts/nack_calibrate.py で測った校正値（nack_calibration）を使う（configs/packet_loss_ucf101_nack_rdo.yaml）。
 rdo_d はその校正なし版で、特徴の誤差で得を測り、交換レートも受け取ったフレームからその場で求める。
@@ -101,6 +101,7 @@ import math
 import multiprocessing
 import os
 import pickle
+import re
 import statistics
 import time
 from collections import Counter, defaultdict, deque
@@ -495,7 +496,7 @@ def _rdc_recon(
         lost = _transmit(layout, loss, scheme.fec, acc, frame, bits, scheme.arq)
         mask = received_mask(lost, layout.assign) if lost.any() else None
         recon[t] = dec.decode(frame, mask)
-        # クラウドが NACK を返すかどうかは NACK ポリシーで決める（any なら 1 パケットでも落ちたら。元の D+DZ+RPS）
+        # クラウドが NACK を返すかどうかは NACK ポリシーで決める（any なら 1 パケットでも落ちたら。D+DZ+RPS+ANY）
         report = FrameReport(t, frame.kind, frame.ref, layout.num_packets, int(lost.sum()))
         if mask is not None:
             report.lost_frac = 1.0 - mask.float().mean().item()
@@ -648,7 +649,7 @@ def rdc_clip(
     """D+DZ+RPS で 1 クリップを符号化・ロス・復号し、tail を通して acc に加算する（端末とクラウドを 1 フレームずつ交互に動かす閉ループ）。
 
     フレーム t のロスを NACK ポリシー（scheme.nack。:mod:`splitcomp.temporal.nack`）が NACK に値すると判断すると、クラウドは t の NACK を返し、
-    端末はフレーム t + feedback_delay を符号化する前に受け取る（元の D+DZ+RPS = nack: any は、パケットが 1 つでも落ちたら NACK）。
+    端末はフレーム t + feedback_delay を符号化する前に受け取る（D+DZ+RPS+ANY = nack: any は、パケットが 1 つでも落ちたら NACK）。
     フィードバック路ではロスは起きないとする。損失の乱数の使い方は :func:`decode_clip` と同じ（クリップとシードで決まり、
     フレームごとに drop を 1 回呼ぶ）なので、パケット数が同じ間は同じロスのパターンになる。
 
@@ -964,6 +965,14 @@ def validate_schemes(cfg: PacketLossConfig) -> None:
             raise SystemExit(f"方式 {s.name}: rdc は fd 以外で、feedback_delay は 1 以上にしてください")
         if s.nack not in NACK_POLICIES:
             raise SystemExit(f"方式 {s.name}: 未知の nack です: {s.nack!r}（使えるもの: {NACK_POLICIES}）")
+        # 名前と中身をそろえる: D+DZ+RPS / D+DZ+RPS<d> は既定の F5（frame、しきい値 5%、rdc_fallback: intra）、+ANY の付く方式は any
+        if re.fullmatch(r"D\+DZ\+RPS\d*", s.name):
+            threshold = s.nack_threshold if s.nack_threshold is not None else DEFAULT_THRESHOLDS.get(s.nack)
+            if not (s.rdc and s.nack == "frame" and threshold == 0.05 and s.rdc_fallback == "intra"):
+                raise SystemExit(f"方式 {s.name}: D+DZ+RPS は rdc: true で既定の F5（nack: frame・しきい値 0.05・rdc_fallback: intra）にしてください。"
+                                 f"ほかの NACK ポリシーには D+DZ+RPS+ANY（nack: any）や D+DZ+RPS+F10 などの名前を付けます")
+        if s.name.startswith("D+DZ+RPS") and "+ANY" in s.name and s.nack != "any":
+            raise SystemExit(f"方式 {s.name}: +ANY の付く方式は nack: any にしてください（今は {s.nack!r}）")
         if s.rdc_fallback not in ("intra", "ref"):
             raise SystemExit(f"方式 {s.name}: rdc_fallback は intra / ref のどちらかにしてください: {s.rdc_fallback!r}")
         # nack_window: 3 は以前の既定値で、以前の実行フォルダの config.yaml には全方式に入っている（--resume で読めるよう許す）

@@ -63,7 +63,8 @@ devices:
 #           フレームが n 本の独立な系列に分かれる。ロスの伝搬がその系列だけに閉じる代わりに、差分が大きくなり量子化誤差が増える
 #   D+DZ+RPS / D+DZ+RPS3: D+DZ+RPS（動画符号化の RPS: Reference Picture Selection を応用した方式。卒論では比較手法で、提案手法は SDC）。クラウドはパケットが落ちたフレームの番号だけを NACK で返し、
 #           端末は feedback_delay フレーム後にそれを受け取って、以降はクラウド側で壊れていないフレームを参照して符号化する。
-#           フィードバックは壊れたフレームの番号だけなので、端末→クラウドの送信量は増えない（NACK の遅れはフレーム数 d で表す）
+#           フィードバックは壊れたフレームの番号だけなので、端末→クラウドの送信量は増えない（NACK の遅れはフレーム数 d で表す）。
+#           NACK を返す条件は nack の既定（frame、しきい値 5%: そのフレームで欠けた要素が 5% を超えたら NACK）。どの設定でも D+DZ+RPS はこの条件
 #   D+DZ+FEC10 / D+DZ+FEC25: FEC（パケット単位の消失訂正, Reed-Solomon 相当）。各フレームのデータ k パケットにパリティ
 #           m = ceil(fec·k) パケットを付け、落ちた数が m 以下ならクラウドでフレーム全体を復元する。パリティの分だけ送信量が増える。
 #           フレーム内で閉じた符号なので、フレーム単位の損失（frame）ではパリティも一緒に消えて効かない
@@ -81,8 +82,8 @@ schemes:
   - {name: D+DZ+QA, scheme: dpcm, p_quant: dz, p_step: adaptive}   # 論文の設定（P フレームごとに q を決め直す）
   - {name: D+DZ+S2, scheme: dpcm, p_quant: dz, streams: 2}   # 2 系列（t は t−2 を参照）
   - {name: D+DZ+S5, scheme: dpcm, p_quant: dz, streams: 5}   # 5 系列（t は t−5 を参照）
-  - {name: D+DZ+RPS, scheme: dpcm, p_quant: dz, rdc: true, feedback_delay: 1, nack: any}    # NACK が次のフレームまでに届く
-  - {name: D+DZ+RPS3, scheme: dpcm, p_quant: dz, rdc: true, feedback_delay: 3, nack: any}   # NACK が 3 フレーム後に届く
+  - {name: D+DZ+RPS, scheme: dpcm, p_quant: dz, rdc: true, feedback_delay: 1}    # NACK が次のフレームまでに届く
+  - {name: D+DZ+RPS3, scheme: dpcm, p_quant: dz, rdc: true, feedback_delay: 3}   # NACK が 3 フレーム後に届く
   - {name: D+DZ+FEC10, scheme: dpcm, p_quant: dz, fec: 0.1}    # パリティ 10%（k=20 なら m=2）
   - {name: D+DZ+FEC25, scheme: dpcm, p_quant: dz, fec: 0.25}   # パリティ 25%（k=20 なら m=5）
   - {name: D+DZ+G10, scheme: dpcm, p_quant: dz, gop: 10}       # GoP 10（30 フレームに I が 3 枚）

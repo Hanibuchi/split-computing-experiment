@@ -15,8 +15,8 @@
 #   D+DZ+RPS: 比較手法（動画符号化の参照フレーム選択 RPS: Reference Picture Selection を応用）。壊れたフレームの番号だけを返し（NACK）、
 #     端末は壊れていないフレームを参照する。フィードバックを使う 2 つの定番の考え方（RPS 型とエラートラッキング型）を比べる。
 #     NACK を返す条件は TemporalSchemeConfig の nack の既定値（frame、しきい値 5%。NACK ポリシーの比較
-#     （packet_loss_ucf101_nack*.yaml）で最も良かった D+DZ+RPS+F5 と同じ）。そのフレームで欠けた要素が 5% を超えたら NACK する
-#     （この行には nack を書かない。ほかの設定の「元の D+DZ+RPS」の行は nack: any を明示しているので、既定を変えても変わらない）
+#     （packet_loss_ucf101_nack*.yaml）で最も良かった F5）。そのフレームで欠けた要素が 5% を超えたら NACK する
+#     （どの設定でも D+DZ+RPS はこの条件。1 パケットでも落ちたら NACK する元の形は D+DZ+RPS+ANY で、卒論では扱わない）
 #   D+DZ+RPS3: NACK が 3 フレーム後に届く D+DZ+RPS（SDC3 と比べる）。NACK の条件は D+DZ+RPS と同じく既定値に任せる
 #   D+DZ+FEC10 / D+DZ+FEC25: FEC（パケット単位の消失訂正, Reed-Solomon 相当）。パリティ 10% / 25%。
 #     フレームの中で閉じた符号なので、バーストでまとめて落ちると復元できない

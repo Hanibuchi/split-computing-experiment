@@ -4,10 +4,10 @@
 #   （targets・GoP・MTU・クリップ 30 本・シード 3 つなどは nack と同じ）。
 #
 #   ねらい:
-#     D+DZ+RPS+F5 のような固定しきい値（欠けた要素が 5% を超えたら NACK）は、最適な値がロス率に依存する。
-#     ロス率がとても低いと 5% を超えるフレームが無く D+DZ と同じに、とても高いとほぼ全フレームが超えて元の D+DZ+RPS と同じになる。
+#     D+DZ+RPS（既定の F5）のような固定しきい値（欠けた要素が 5% を超えたら NACK）は、最適な値がロス率に依存する。
+#     ロス率がとても低いと 5% を超えるフレームが無く D+DZ と同じに、とても高いとほぼ全フレームが超えて D+DZ+RPS+ANY（元の D+DZ+RPS）と同じになる。
 #     D+DZ+RPS+Q（nack: quantile）は、損失率 p̂ を推定し続け、落ちたパケット数が二項分布 Bin(k, p̂) の q 分位点を超えたら NACK する。
-#     ロス率が低いと 1 パケットでも NACK（元の D+DZ+RPS）、高いと普通に起きる程度のロスは許容する。
+#     ロス率が低いと 1 パケットでも NACK（D+DZ+RPS+ANY と同じ）、高いと普通に起きる程度のロスは許容する。
 #     q = 0.3 / 0.5 / 0.7 を比べ、最適な q がロス率によらず 1 つに決まるか（= ロス率に依存する変数が無くなるか）を確かめる。
 #   損失: 低ロスで F5 が D+DZ と同じになる心配を確かめるため、Bernoulli 0.002 / 0.01 を入れる。
 #     高ロスは 0.05 / 0.1、バーストは Gilbert（L=4）0.05。
@@ -29,8 +29,8 @@ experiment_name: packet_loss_ucf101_nack_adaptive
 # 方式は packet_loss_ucf101_nack.yaml に登録したものから選ぶ（定義をそろえるため、名前と設定は nack と同じにする）
 schemes:
   - {name: D+DZ, scheme: dpcm, p_quant: dz}                                                  # BD の基準（NACK なし）
-  - {name: D+DZ+RPS, scheme: dpcm, p_quant: dz, rdc: true, nack: any}                                        # 元の D+DZ+RPS（1 パケットでも落ちたら NACK）
-  - {name: D+DZ+RPS+F5, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.05}  # 固定しきい値（nack の最良）
+  - {name: D+DZ+RPS+ANY, scheme: dpcm, p_quant: dz, rdc: true, nack: any}  # 元の D+DZ+RPS（1 パケットでも落ちたら NACK）
+  - {name: D+DZ+RPS, scheme: dpcm, p_quant: dz, rdc: true}  # 既定の F5（そのフレームで欠けた要素が 5% を超えたら NACK）。固定しきい値（nack の最良）
   - {name: D+DZ+RPS+Q30, scheme: dpcm, p_quant: dz, rdc: true, nack: quantile, nack_threshold: 0.3}
   - {name: D+DZ+RPS+Q50, scheme: dpcm, p_quant: dz, rdc: true, nack: quantile, nack_threshold: 0.5}
   - {name: D+DZ+RPS+Q70, scheme: dpcm, p_quant: dz, rdc: true, nack: quantile, nack_threshold: 0.7}

@@ -199,10 +199,11 @@ class TemporalSchemeConfig:
     sync: bool = False
     #: D+DZ+RPS の NACK・SDC のロス報告が端末に届くまでのフレーム数 d（フレーム t の分は t + d を符号化する前に届く。1 以上）。
     feedback_delay: int = 1
-    #: D+DZ+RPS でクラウドが NACK を返す条件（splitcomp.temporal.nack）。"any"（1 パケットでも落ちたら。元の D+DZ+RPS）/ "keep_i" /
+    #: D+DZ+RPS でクラウドが NACK を返す条件（splitcomp.temporal.nack）。"any"（1 パケットでも落ちたら。D+DZ+RPS+ANY）/ "keep_i" /
     #: "count" / "frame" / "chain" / "estimate" / "excess" / "damage" / "quantile" / "rdo"（例: D+DZ+RPS+KI / D+DZ+RPS+C5 / D+DZ+RPS+Q50 / D+DZ+RPS+RDO）。
     #: rdc: true のときだけ使う。既定は "frame"（しきい値の既定 0.05 と合わせて、そのフレームで欠けた要素が 5% を超えたら NACK。
-    #: NACK ポリシーの比較で最も良かった D+DZ+RPS+F5 と同じ）。2026-12-19 までの既定は "any"。
+    #: NACK ポリシーの比較で最も良かった F5）。どの設定でも D+DZ+RPS はこれで、any を使う方式は D+DZ+RPS+ANY と呼ぶ。
+    #: 2026-12-19 までの既定は "any"。
     nack: str = "frame"
     #: NACK ポリシーのしきい値（意味はポリシーごと。None ならポリシーの既定値）。
     nack_threshold: float | None = None
@@ -211,7 +212,7 @@ class TemporalSchemeConfig:
     nack_window: int | str | None = "default"
     #: nack: rdo の校正値の JSON（scripts/nack_calibrate.py の出力。モデル（分割点）× ビット数ごとの値）。rdo でだけ使う。
     nack_calibration: str | None = None
-    #: D+DZ+RPS で参照できる無事なフレームが無いときの端末の振る舞い。"intra"（I フレームにする。元の D+DZ+RPS）/ "ref"（壊れていても
+    #: D+DZ+RPS で参照できる無事なフレームが無いときの端末の振る舞い。"intra"（I フレームにする。既定）/ "ref"（壊れていても
     #: 通常の参照先を参照する。例: D+DZ+RPS+NI）。
     rdc_fallback: str = "intra"
     #: FEC（パケット単位の消失訂正, Reed-Solomon 相当）のパリティの比率 r。各フレームのデータ k パケットに
@@ -245,11 +246,16 @@ class TemporalSchemeConfig:
 
 
 # 旧名の互換: D+DZ+RPS は 2026-12-11〜19 の間「RDC」（Re-anchored Delta Coding。RDC / RDC3 / RDC+F5 など）と呼んでいた。
-# さらに古い版では頭文字を取り違えて「D+DZ+PRS」と書いていた。設定のキー（rps: true / prs: true）と結果の列（rps / prs）は、
-# 今の rdc に読み替える（キーと列の名前 rdc は RDC と呼んでいた頃のまま）。その頃の設定・結果・チェックポイントも読めるようにする。
+# さらに古い版では「D+DZ+RPS」（設定 rps: true、結果の rps 列）、頭文字を取り違えた「D+DZ+PRS」（prs: true、prs 列）と書いていた。
+# その頃の NACK の条件は既定が any（1 パケットでも落ちたら NACK）で、今の既定は F5（frame、しきい値 5%）。そこで方式名も、
+# 今の命名（D+DZ+RPS = F5、any は D+DZ+RPS+ANY、ほかのポリシーは D+DZ+RPS+<ポリシー>）に読み替える。
+# 設定のキー（rps / prs）と結果の列（rps / prs）は今の rdc に読み替える（キーと列の名前 rdc は RDC と呼んでいた頃のまま）。
 _LEGACY_RDC_PREFIX = re.compile(r"^RDC(\d*)(?=$|\+)")
 _LEGACY_RDC_TOKEN = re.compile(r"\+(?:RPS|PRS)(\d*)(?![A-Za-z0-9])")
 _LEGACY_RDC_KEYS = ("rps", "prs")
+#: 方式名の中で NACK ポリシーを表す部分（D+DZ+RPS の直後に付く。D+DZ+RPS+KI / +N1 / +F10 / +C5 / +E / +EB / +M1 / +Q50 / +RDO50 / +RDO-D / +ANY）
+_NACK_TOKEN = re.compile(r"^\+(?:KI|N\d+|F\d+|C\d+|E|EB|M\d+|Q\d+|RDO\d*(?:-D)?|ANY)(?=$|\+)")
+
 
 #: 単純 Gilbert モデルの損失モデル名。"gilbert_elliott" は以前の名前（中身は同じ。Bad では必ず落ちる 2 状態なので、
 #: 各状態の中でも確率で落ちる本来の Gilbert-Elliott モデルではない）
@@ -267,24 +273,43 @@ def upgrade_legacy_loss_name(name: str) -> str:
     return name.replace(_LEGACY_GILBERT, "gilbert")
 
 
-def upgrade_legacy_rdc_name(name: str) -> str:
-    """旧名の方式名を D+DZ+RPS の名前に読み替える。それ以外（今の名前も）はそのまま返す。
+def _rename_any_default(digits: str, rest: str) -> str:
+    """NACK の既定が any だった頃の D+DZ+RPS 系の方式名（"D+DZ+RPS<digits>" + rest）を、今の命名に直す。
 
-    - "RDC" で始まる名前（RDC と呼んでいた頃）: "RDC" → "D+DZ+RPS"、"RDC3" → "D+DZ+RPS3"、"RDC+F5" → "D+DZ+RPS+F5"
-    - "+RPS" / "+PRS"（後ろに数字があってもよい）を含む名前: その部分を取り除き、先頭の "D+DZ" の直後に "+RPS<数字>" を置く:
-      "D+DZ+PRS3" → "D+DZ+RPS3"、"D+DZ+QI+RPS" → "D+DZ+RPS+QI"（"D+DZ+RPS" や "D+DZ+RPS+FEC" はそのまま）
+    今の D+DZ+RPS は F5（frame、しきい値 5%）なので、+F5 は取り除き（"+F5+NI" → "+NI"）、ポリシーの付かない名前には
+    "+ANY" を付ける（"" → "+ANY"、"+NI" → "+ANY+NI"、"+FEC" → "+ANY+FEC"）。ほかのポリシー（+KI / +F10 など）はそのまま。
+    """
+    base = "D+DZ+RPS" + digits
+    if rest == "+F5" or rest.startswith("+F5+"):
+        return base + rest[len("+F5") :]
+    if _NACK_TOKEN.match(rest):
+        return base + rest
+    return base + "+ANY" + rest
+
+
+def upgrade_legacy_rdc_name(name: str, legacy_rps: bool = False) -> str:
+    """旧名の方式名を今の D+DZ+RPS の名前に読み替える。それ以外（今の名前も）はそのまま返す。
+
+    - "RDC" で始まる名前（2026-12-11〜19。NACK の既定は any）:
+      "RDC" → "D+DZ+RPS+ANY"、"RDC3" → "D+DZ+RPS3+ANY"、"RDC+F5" → "D+DZ+RPS"、"RDC+F5+NI" → "D+DZ+RPS+NI"、
+      "RDC+NI" → "D+DZ+RPS+ANY+NI"、"RDC+KI" → "D+DZ+RPS+KI"
+    - "+PRS" を含む名前、または legacy_rps=True（設定に rps / prs のキーがある・結果に rps / prs の列がある）で "+RPS" を含む名前
+      （2026-12-11 より前。NACK の既定は any）: その部分を取り除き、先頭の "D+DZ" の直後に置いて、上と同じく直す:
+      "D+DZ+PRS3" → "D+DZ+RPS3+ANY"、"D+DZ+QI+RPS" → "D+DZ+RPS+ANY+QI"（legacy_rps=True のとき）
+    - "D+DZ+RPS" で始まる今の名前は、legacy_rps=False ならそのまま（2026-12-11 より前の結果で rps 列が無い gop_curve の行は
+      区別できないので、今の名前として扱う）。
     """
     if not isinstance(name, str):
         return name
     m = _LEGACY_RDC_PREFIX.match(name)
     if m:
-        return "D+DZ+RPS" + m.group(1) + name[m.end() :]
+        return _rename_any_default(m.group(1), name[m.end() :])
     m = _LEGACY_RDC_TOKEN.search(name)
-    if not m:
+    if not m or not (legacy_rps or "PRS" in m.group(0)):
         return name
     rest = name[: m.start()] + name[m.end() :]
     if rest.startswith("D+DZ"):
-        return "D+DZ+RPS" + m.group(1) + rest[len("D+DZ") :]
+        return _rename_any_default(m.group(1), rest[len("D+DZ") :])
     return rest + "+RPS" + m.group(1)  # D+DZ で始まらない名前（想定外）は末尾に付け直す
 
 
@@ -292,33 +317,35 @@ def upgrade_legacy_rdc_row(row: dict) -> dict:
     """旧版の結果の 1 行（results / gop_curve）を新しい名前に読み替えた dict を返す（列の順は保つ）。
 
     - 列 "rps" / "prs" → "rdc"
-    - scheme 列の旧名 → D+DZ+RPS の名前（rps 列が無い gop_curve の行も、方式名だけ読み替える）
+    - scheme 列の旧名 → 今の D+DZ+RPS の名前（:func:`upgrade_legacy_rdc_name`。rps / prs の列があれば 2026-12-11 より前の行）
     """
+    legacy = any(k in row for k in _LEGACY_RDC_KEYS)
     out = {}
     for k, v in row.items():
         if k in _LEGACY_RDC_KEYS:
             if "rdc" not in row and "rdc" not in out:
                 out["rdc"] = v
         elif k == "scheme":
-            out[k] = upgrade_legacy_rdc_name(v)
+            out[k] = upgrade_legacy_rdc_name(v, legacy_rps=legacy)
         else:
             out[k] = v
     return out
 
 
 def _upgrade_legacy_scheme(data: dict) -> dict:
-    """旧名の方式の設定（rps: true / prs: true）を新しい名前（rdc: true、方式名も D+DZ+RPS の名前）に読み替える。
+    """旧名の方式の設定（rps: true / prs: true、RDC 系の方式名）を新しい名前（rdc: true、方式名も今の D+DZ+RPS の名前）に読み替える。
 
     方式名はキーの有無によらず読み替える（結果の行やチェックポイントのキーの読み替えと必ずそろえるため）。
     """
     data = dict(data)  # 呼び出し元の dict は書き換えない
     keys = [k for k in ("rdc", *_LEGACY_RDC_KEYS) if k in data]
+    legacy = bool(keys) and keys[0] != "rdc"
     if len(keys) > 1:
         raise KeyError(f"方式 {data.get('name')!r} の設定に {' と '.join(keys)} があります。rdc だけにしてください（rps / prs は旧名）")
     if keys and keys[0] != "rdc":
         data = {("rdc" if k == keys[0] else k): v for k, v in data.items()}
     if "name" in data:
-        new = upgrade_legacy_rdc_name(data["name"])
+        new = upgrade_legacy_rdc_name(data["name"], legacy_rps=legacy)
         if new != data["name"]:
             print(f"方式名 {data['name']!r} を {new!r} に読み替えます（旧名）")
             data["name"] = new

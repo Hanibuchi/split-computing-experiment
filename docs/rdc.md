@@ -65,12 +65,14 @@ D+DZ+RPS はこの弱点を、ごく小さなフィードバック（壊れた�
 > 中間特徴の DPCM に当てはめたものです（RPS 自体は既存の手法です。HEVC の RPS = Reference Picture **Set**、参照ピクチャの
 > 管理の仕組みとは別物）。
 > 卒論では比較手法です（提案手法は SDC。[experiments.md の SDC の節](experiments.md)）。
-> この解説は、1 パケットでも落ちたら NACK する元の形（`nack: any`）で説明します。`nack` を書かないときの既定は、
-> そのフレームで欠けた要素が 5% を超えたら NACK する `frame`（D+DZ+RPS+F5 と同じ）で、卒論の設定はこちらを使います。
+> **この解説は、1 パケットでも落ちたら NACK する元の形（`nack: any`、今の名前では `D+DZ+RPS+ANY`）で説明します。**
+> 今の `D+DZ+RPS` は、どの設定でも既定の F5（そのフレームで欠けた要素が 5% を超えたら NACK する `frame`。NACK ポリシーの比較で最良）です。
+> 仕組み（壊れたフレームを避けて参照し直す）は同じで、違うのは「どのフレームを壊れたとみなして NACK するか」だけです。
 > 2026-12-11〜19 の間は **RDC**（Re-anchored Delta Coding。当初は提案手法。`RDC` / `RDC3` / `RDC+F5` など）と呼んでおり、
 > さらに古い版では頭文字を取り違えて `D+DZ+PRS`（設定 `prs: true`、結果の `prs` 列）と書いていました。
 > これらの設定や結果は、読み込むときに自動で今の名前に読み替えます（設定ファイル・`--resume`・`--scheme`・`merge_results.py`・
-> `packet_loss_plot.py`）。例: `RDC` → `D+DZ+RPS`、`RDC3` → `D+DZ+RPS3`、`RDC+F5` → `D+DZ+RPS+F5`、`D+DZ+PRS3` → `D+DZ+RPS3`。
+> `packet_loss_plot.py`）。当時の既定は any だったので、例: `RDC` → `D+DZ+RPS+ANY`、`RDC3` → `D+DZ+RPS3+ANY`、`RDC+F5` → `D+DZ+RPS`、
+> `RDC+NI` → `D+DZ+RPS+ANY+NI`、`D+DZ+PRS3` → `D+DZ+RPS3+ANY`。
 > 設定のキー `rdc: true` と結果の `rdc` 列は、RDC と呼んでいた頃の名前のままです（旧名の `rps: true` / `prs: true` も読めます）。
 
 ---
@@ -276,7 +278,7 @@ sequenceDiagram
 
 1. **クラウド**: フレーム t のパケットが 1 つでも落ちたら、**フレーム番号 t だけ**を NACK として端末に返す。
    届いたフレームには何も返さない（ACK は送らない）
-   （元の D+DZ+RPS の条件。どのロスで NACK するかは NACK ポリシー `nack` で変えられる。「13. 前提・制限」を参照）
+   （D+DZ+RPS+ANY の条件。どのロスで NACK するかは NACK ポリシー `nack` で変えられる。「13. 前提・制限」を参照）
 2. **端末**: NACK は `feedback_delay`（d フレーム）後に届く。フレーム t の NACK はフレーム t + d を符号化する前に `enc.nack(t)` で受け取る
 3. **端末**: 「クラウドで壊れているフレーム」を判定する（`TemporalEncoder.is_broken`）
 4. **端末**: 壊れていないフレームを参照に選ぶ（`TemporalEncoder.select_ref`）
@@ -836,10 +838,10 @@ flowchart TB
 ## 13. 前提・制限
 
 - **フィードバック路ではロスが起きない**とする（NACK は数バイトなので冗長に送れる前提）。NACK 自体が落ちる場合は評価していない
-- **「1 パケットでも落ちたら壊れた」**とみなす。欠けた要素がわずかでも、そのフレーム（とそれを参照したフレーム）は参照に使わなくなる。
-  1 フレームのパケット数が多いモデルや高ロス率では、ほとんどのフレームが壊れた扱いになり、強制 I フレームが増える
-  （これは元の D+DZ+RPS = `nack: any` の場合。少しのロスを許容する NACK ポリシー D+DZ+RPS+KI / D+DZ+RPS+C5 などや、強制 I フレームにしない
-  D+DZ+RPS+NI も選べる。[experiments.md の「NACK を返す条件」](experiments.md#nack-を返す条件nack-ポリシーddzrpski--ddzrpsc5-など) と `src/splitcomp/temporal/nack.py` を参照）
+- D+DZ+RPS+ANY（`nack: any`）は**「1 パケットでも落ちたら壊れた」**とみなす。欠けた要素がわずかでも、そのフレーム（とそれを参照したフレーム）は
+  参照に使わなくなる。1 フレームのパケット数が多いモデルや高ロス率では、ほとんどのフレームが壊れた扱いになり、強制 I フレームが増える。
+  今の D+DZ+RPS（既定の F5）は、欠けた要素が 5% 以下のフレームは許容して、この問題を和らげている（ほかに D+DZ+RPS+KI / D+DZ+RPS+C5 などの
+  NACK ポリシーや、強制 I フレームにしない D+DZ+RPS+NI も選べる。[experiments.md の「NACK を返す条件」](experiments.md#nack-を返す条件nack-ポリシーddzrpski--ddzrpsc5-など) と `src/splitcomp/temporal/nack.py` を参照）
 - NACK がまだ届いていないフレームは無事とみなす（ACK を待たない楽観的な方式）。そのため d フレーム分の伝搬は避けられない
 - 参照は GoP 内に限る。通常の I フレームで履歴をリセットする
 - `feedback_delay` はフレーム単位の固定値 d で、遅れの揺らぎは扱っていない

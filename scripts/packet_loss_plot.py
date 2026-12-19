@@ -48,8 +48,8 @@ from splitcomp.temporal.paper_values import KEYS, LABEL  # noqa: E402
 
 # 方式の表示順と色・マーカー（すべての図で共通）。結果に無い方式は main で除く
 SCHEMES = ["F+Sym", "D+Sym", "D+DZ", "D+DZ+QA", "D+DZ+R", "D+DZ+S2", "D+DZ+S5", "SDC", "SDC3", "D+DZ+RPS", "D+DZ+RPS3",
-           "D+DZ+RPS+KI", "D+DZ+RPS+NI", "D+DZ+RPS+N1", "D+DZ+RPS+N3", "D+DZ+RPS+F2", "D+DZ+RPS+F5", "D+DZ+RPS+F10", "D+DZ+RPS+F20",
-           "D+DZ+RPS+F5+NI", "D+DZ+RPS+F10+NI", "D+DZ+RPS+C5", "D+DZ+RPS+C10", "D+DZ+RPS+E", "D+DZ+RPS+EB", "D+DZ+RPS+M1",
+           "D+DZ+RPS+ANY", "D+DZ+RPS3+ANY", "D+DZ+RPS+KI", "D+DZ+RPS+ANY+NI", "D+DZ+RPS+N1", "D+DZ+RPS+N3", "D+DZ+RPS+F2",
+           "D+DZ+RPS+F10", "D+DZ+RPS+F20", "D+DZ+RPS+NI", "D+DZ+RPS+F10+NI", "D+DZ+RPS+C5", "D+DZ+RPS+C10", "D+DZ+RPS+E", "D+DZ+RPS+EB", "D+DZ+RPS+M1",
            "D+DZ+RPS+Q30", "D+DZ+RPS+Q50", "D+DZ+RPS+Q70", "D+DZ+RPS+RDO", "D+DZ+RPS+RDO50", "D+DZ+RPS+RDO200", "D+DZ+RPS+RDO-D",
            "D+DZ+FEC10", "D+DZ+FEC25",
            "D+DZ+G10", "D+DZ+G5", "D+DZ+ARQ1", "D+DZ+ARQ", "H264", "D+DZ+Cmax", "D+DZ+QI", "D+DZ+QI0.5", "D+DZ+QI2"]
@@ -61,18 +61,19 @@ SCHEME_STYLE = {
     "D+DZ+R": {"color": "#c2185b", "marker": "s"},
     "D+DZ+S2": {"color": "#7b4fd6", "marker": "v"},  # 多系列 DPCM（2 系列）
     "D+DZ+S5": {"color": "#6d4c41", "marker": "P"},  # 多系列 DPCM（5 系列）
-    "D+DZ+RPS": {"color": "#00897b", "marker": "X"},  # D+DZ+RPS（NACK が 1 フレーム後に届く）
-    "D+DZ+RPS3": {"color": "#5c6bc0", "marker": "*"},  # D+DZ+RPS（NACK が 3 フレーム後に届く）
+    "D+DZ+RPS": {"color": "#00897b", "marker": "X"},  # D+DZ+RPS（既定の F5。NACK が 1 フレーム後に届く）
+    "D+DZ+RPS3": {"color": "#5c6bc0", "marker": "*"},  # D+DZ+RPS（既定の F5。NACK が 3 フレーム後に届く）
     # D+DZ+RPS の NACK ポリシー（configs/packet_loss_ucf101_nack.yaml）。似た考え方の手法は同じ色で、しきい値の違いは線種で分ける
+    "D+DZ+RPS+ANY": {"color": "#4db6ac", "marker": "X", "linestyle": "--"},  # 1 パケットでも落ちたら NACK（元の D+DZ+RPS）
+    "D+DZ+RPS3+ANY": {"color": "#9fa8da", "marker": "*", "linestyle": "--"},  # 同（NACK が 3 フレーム後に届く）
     "D+DZ+RPS+KI": {"color": "#d81b60", "marker": "o"},  # I フレームは必ず許容
-    "D+DZ+RPS+NI": {"color": "#8e24aa", "marker": "s"},  # 参照先が無いとき I にしない
+    "D+DZ+RPS+ANY+NI": {"color": "#8e24aa", "marker": "s"},  # ANY で、参照先が無いとき I にしない
     "D+DZ+RPS+N1": {"color": "#1e88e5", "marker": "v"},  # 落ちたパケット数 > 1
     "D+DZ+RPS+N3": {"color": "#1e88e5", "marker": "^", "linestyle": "--"},  # 同 > 3
     "D+DZ+RPS+F2": {"color": "#43a047", "marker": "<"},  # フレームの欠損率 > 2%
-    "D+DZ+RPS+F5": {"color": "#43a047", "marker": ">", "linestyle": "--"},  # 同 > 5%
     "D+DZ+RPS+F10": {"color": "#43a047", "marker": "s", "linestyle": "-."},  # 同 > 10%
     "D+DZ+RPS+F20": {"color": "#43a047", "marker": "o", "linestyle": ":"},  # 同 > 20%
-    "D+DZ+RPS+F5+NI": {"color": "#9e9d24", "marker": ">", "linestyle": "--"},  # F5 に NI（参照先が無いとき I にしない）を組み合わせる
+    "D+DZ+RPS+NI": {"color": "#9e9d24", "marker": ">", "linestyle": "--"},  # D+DZ+RPS（F5）に NI（参照先が無いとき I にしない）を組み合わせる
     "D+DZ+RPS+F10+NI": {"color": "#9e9d24", "marker": "s", "linestyle": "-."},  # F10 に NI を組み合わせる
     "D+DZ+RPS+C5": {"color": "#fb8c00", "marker": "D"},  # 連鎖の累積欠損率 > 5%
     "D+DZ+RPS+C10": {"color": "#fb8c00", "marker": "d", "linestyle": "--"},  # 同 > 10%
@@ -137,11 +138,13 @@ def load(run_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame | None]:
     # 以前の損失モデル名 gilbert_elliott（中身は単純 Gilbert モデルで同じ）の結果は gilbert に読み替える
     df = upgrade_legacy_loss_columns(df)
     # 旧名（RDC / RDC3 / RDC+F5 などや D+DZ+PRS、rps / prs 列）の結果は D+DZ+RPS の名前に読み替える
+    #   rps / prs 列があれば 2026-12-11 より前の結果（NACK の既定が any）なので、D+DZ+RPS も D+DZ+RPS+ANY にする
+    legacy_rps = any(k in df for k in ("rps", "prs"))
     if "rdc" not in df:
         old = next((k for k in ("rps", "prs") if k in df), None)  # 両方あっても rdc 列は 1 本だけにする
         if old:
             df = df.rename(columns={old: "rdc"})
-    df["scheme"] = df["scheme"].map(upgrade_legacy_rdc_name)
+    df["scheme"] = df["scheme"].map(lambda n: upgrade_legacy_rdc_name(n, legacy_rps=legacy_rps))
     df["loss_p"] = df["loss_p"].astype(float)
     # H264 の行は bits が空欄なので、そのままだと float になり「2.0 bit」と表示される。欠損を許す整数にする
     df["bits"] = df["bits"].astype("Int64")
@@ -157,7 +160,7 @@ def load(run_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame | None]:
     gop = None
     if gop_path.exists():
         gop = upgrade_legacy_loss_columns(pd.read_csv(gop_path))
-        gop["scheme"] = gop["scheme"].map(upgrade_legacy_rdc_name)
+        gop["scheme"] = gop["scheme"].map(lambda n: upgrade_legacy_rdc_name(n, legacy_rps=legacy_rps))  # results と同じ読み替え
         gop["bits"] = gop["bits"].astype("Int64")
         loss_map = df[["loss", "loss_model", "loss_p", "burst_len", "loss_family"]].drop_duplicates("loss")
         gop = gop.merge(loss_map, on="loss", how="left")
@@ -822,7 +825,7 @@ def write_rdc_policies(df: pd.DataFrame, path: Path, bits: int) -> bool:
         bd = bd_table(df, anchor)
         if bd.empty:
             continue
-        what = "NACK なしの DPCM" if anchor == "D+DZ" else "元の D+DZ+RPS（1 パケットでも落ちたら NACK）"
+        what = "NACK なしの DPCM" if anchor == "D+DZ" else "既定の F5: そのフレームで欠けた要素が 5% を超えたら NACK"
         parts += [f"## {anchor}（{what}）を基準にした BD-rate [%]（負 = 少ない送信量で同じ一致率）", "",
                   bd_overview(bd, cols, losses, "bd_rate"), "",
                   f"## {anchor} を基準にした BD-agreement [pt]（正 = 同じ送信量で一致率が高い）", "",

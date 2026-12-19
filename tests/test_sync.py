@@ -161,7 +161,7 @@ def test_sdc_config():
     cfg = load_config(PacketLossConfig, configs / "packet_loss_ucf101_sdc.yaml")
     adaptive = load_config(PacketLossConfig, configs / "packet_loss_ucf101_nack_adaptive.yaml")
     assert [(s.name, s.sync, s.feedback_delay) for s in cfg.schemes] == [
-        ("D+DZ", False, 1), ("D+DZ+RPS", False, 1), ("D+DZ+RPS+F5", False, 1), ("SDC", True, 1), ("SDC3", True, 3)]
+        ("D+DZ", False, 1), ("D+DZ+RPS+ANY", False, 1), ("D+DZ+RPS", False, 1), ("SDC", True, 1), ("SDC3", True, 3)]
     # D+DZ+RPS 系は nack の設定と同じ定義（実行をまたいで比べられるように）
     import dataclasses
 

@@ -4,7 +4,7 @@
 #   （targets・GoP・MTU・クリップ 30 本・シード 3 つなどは nack と同じ）。
 #
 #   ねらい:
-#     D+DZ+RPS+F5（欠けた要素が 5% を超えたら NACK）が今の最良だが、最適なしきい値はロス率とモデルで変わる
+#     D+DZ+RPS（既定の F5。欠けた要素が 5% を超えたら NACK）が今の最良だが、最適なしきい値はロス率とモデルで変わる
 #     （nack_tune では RN-L1・p=0.1 で F10 が最良、F5 は +84%）。D+DZ+RPS+Q（ロス率に追従する分位点）は RN-L1 では良いが Eff-S4 で負ける。
 #     D+DZ+RPS+RDO は、NACK したときの「精度の得」と「送信量の損」を BD-rate の交換レート μ（ロスなしの R–A 曲線の傾き）で比べて決める。
 #     得は「欠けたずれ e と一致率の低下 δ(e)」、損は「参照の距離ごとの送信量 ρ(g)」で見積もり、どちらもモデル × ビット数ごとに
@@ -39,8 +39,8 @@ experiment_name: packet_loss_ucf101_nack_rdo
 # 方式は packet_loss_ucf101_nack.yaml に登録したものから選ぶ（定義をそろえるため、名前と設定は nack と同じにする）
 schemes:
   - {name: D+DZ, scheme: dpcm, p_quant: dz}                                                  # BD の基準（NACK なし）
-  - {name: D+DZ+RPS, scheme: dpcm, p_quant: dz, rdc: true, nack: any}                             # 元の D+DZ+RPS（1 パケットでも落ちたら NACK）
-  - {name: D+DZ+RPS+F5, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.05}  # 固定しきい値（今の最良）
+  - {name: D+DZ+RPS+ANY, scheme: dpcm, p_quant: dz, rdc: true, nack: any}  # 元の D+DZ+RPS（1 パケットでも落ちたら NACK）
+  - {name: D+DZ+RPS, scheme: dpcm, p_quant: dz, rdc: true}  # 既定の F5（そのフレームで欠けた要素が 5% を超えたら NACK）。固定しきい値（今の最良）
   - {name: D+DZ+RPS+F10, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.1}  # 高ロスで F5 より良かった固定しきい値
   - {name: D+DZ+RPS+RDO, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_calibration: runs/nack_calibration}
   - {name: D+DZ+RPS+RDO50, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_threshold: 0.5, nack_calibration: runs/nack_calibration}
