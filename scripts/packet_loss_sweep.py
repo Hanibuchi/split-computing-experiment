@@ -13,8 +13,8 @@ tail に渡す（例: D+DZ+R）。方式に streams: n を指定すると、P �
 方式に rdc: true を指定すると D+DZ+RPS（動画符号化の RPS: Reference Picture Selection を応用）になる: クラウドはパケットが落ちたフレームの番号だけを
 NACK として返し（feedback_delay フレーム後に端末に届く）、端末はクラウド側で壊れていないフレームを参照して符号化する
 （例: D+DZ+RPS / D+DZ+RPS3）。フィードバックは壊れたフレームの番号だけなので、端末→クラウドの送信量は増えない。
-どのフレームを NACK するかは nack（NACK ポリシー。splitcomp.temporal.nack）で選べる: 既定の any は 1 パケットでも落ちたら NACK し、
-keep_i / count / frame / chain / estimate / excess / damage / quantile は少しのロスを許容する（例: D+DZ+RPS+KI / D+DZ+RPS+C5 / D+DZ+RPS+Q50。
+どのフレームを NACK するかは nack（NACK ポリシー。splitcomp.temporal.nack）で選べる: 元の any は 1 パケットでも落ちたら NACK し、
+keep_i / count / frame / chain / estimate / excess / damage / quantile は少しのロスを許容する（既定は frame でしきい値 5%。D+DZ+RPS+F5 と同じ）（例: D+DZ+RPS+KI / D+DZ+RPS+C5 / D+DZ+RPS+Q50。
 configs/packet_loss_ucf101_nack.yaml）。rdo は精度の得と送信量の損を BD-rate の交換レートで比べて決め、
 scripts/nack_calibrate.py で測った校正値（nack_calibration）を使う（configs/packet_loss_ucf101_nack_rdo.yaml）。
 rdo_d はその校正なし版で、特徴の誤差で得を測り、交換レートも受け取ったフレームからその場で求める。
@@ -968,8 +968,10 @@ def validate_schemes(cfg: PacketLossConfig) -> None:
             raise SystemExit(f"方式 {s.name}: rdc_fallback は intra / ref のどちらかにしてください: {s.rdc_fallback!r}")
         # nack_window: 3 は以前の既定値で、以前の実行フォルダの config.yaml には全方式に入っている（--resume で読めるよう許す）
         window_set = s.nack_window not in ("default", 3)
-        if not s.rdc and (s.nack != "any" or s.nack_threshold is not None or s.rdc_fallback != "intra" or window_set):
-            raise SystemExit(f"方式 {s.name}: nack / nack_threshold / nack_window / rdc_fallback は rdc: true の方式でだけ指定できます")
+        # rdc でない方式の nack は使わないので、値は問わない（以前の実行フォルダの config.yaml には、その頃の既定値 any / frame が
+        # 全方式に入っている。既定をまた変えても --resume で読めるように）
+        if not s.rdc and (s.nack_threshold is not None or s.rdc_fallback != "intra" or window_set):
+            raise SystemExit(f"方式 {s.name}: nack_threshold / nack_window / rdc_fallback は rdc: true の方式でだけ指定できます")
         if s.nack_window not in (None, "default") and (not isinstance(s.nack_window, int) or s.nack_window < 1):
             raise SystemExit(f"方式 {s.name}: nack_window は 1 以上の整数か null にしてください: {s.nack_window}")
         if window_set and s.nack not in ESTIMATING:

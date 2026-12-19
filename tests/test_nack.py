@@ -230,10 +230,10 @@ def test_rdc_recon_with_policies():
     assert plain.nacks == 0 and plain.forced_intra == 0
     for nack in ("any", "keep_i", "count", "frame", "chain", "estimate", "excess", "damage", "quantile"):  # rdo は校正値が要るので別に確かめる
         assert _run(sweep, feats, p=0.0, nack=nack).bytes == plain.bytes  # ロスなしではどれも同じ
-    lossy = _run(sweep, feats)
+    lossy = _run(sweep, feats, nack="any")
     assert lossy.nacks > 0 and lossy.forced_intra > 0
     assert _run(sweep, feats, nack="keep_i").forced_intra == 0
-    assert _run(sweep, feats, rdc_fallback="ref").forced_intra == 0
+    assert _run(sweep, feats, nack="any", rdc_fallback="ref").forced_intra == 0
     assert _run(sweep, feats, nack="count", nack_threshold=100).nacks == 0  # 全て許容 → NACK なし
 
 
@@ -250,6 +250,8 @@ def test_nack_config():
     assert {s.nack for s in rdcs} == set(NACK_POLICIES)  # 全ポリシーを含む
     assert all(s.feedback_delay == 1 for s in rdcs)
     assert [s.name for s in rdcs if s.rdc_fallback == "ref"] == ["D+DZ+RPS+NI", "D+DZ+RPS+F5+NI", "D+DZ+RPS+F10+NI"]
+    # 元の D+DZ+RPS と D+DZ+RPS+NI は nack: any（既定は F5 なので、書かないと D+DZ+RPS+F5 / F5+NI と同じになってしまう）
+    assert {s.name: s.nack for s in rdcs if s.name in ("D+DZ+RPS", "D+DZ+RPS+NI")} == {"D+DZ+RPS": "any", "D+DZ+RPS+NI": "any"}
     for s in rdcs:  # 設定の値で実際に作れる（rdo は校正値の代わりに仮の値で）
         build_nack_policy(s.nack, s.nack_threshold, s.nack_window, params=_rdo_params() if s.nack == "rdo" else None)
 

@@ -65,6 +65,8 @@ D+DZ+RPS はこの弱点を、ごく小さなフィードバック（壊れた�
 > 中間特徴の DPCM に当てはめたものです（RPS 自体は既存の手法です。HEVC の RPS = Reference Picture **Set**、参照ピクチャの
 > 管理の仕組みとは別物）。
 > 卒論では比較手法です（提案手法は SDC。[experiments.md の SDC の節](experiments.md)）。
+> この解説は、1 パケットでも落ちたら NACK する元の形（`nack: any`）で説明します。`nack` を書かないときの既定は、
+> そのフレームで欠けた要素が 5% を超えたら NACK する `frame`（D+DZ+RPS+F5 と同じ）で、卒論の設定はこちらを使います。
 > 2026-12-11〜19 の間は **RDC**（Re-anchored Delta Coding。当初は提案手法。`RDC` / `RDC3` / `RDC+F5` など）と呼んでおり、
 > さらに古い版では頭文字を取り違えて `D+DZ+PRS`（設定 `prs: true`、結果の `prs` 列）と書いていました。
 > これらの設定や結果は、読み込むときに自動で今の名前に読み替えます（設定ファイル・`--resume`・`--scheme`・`merge_results.py`・

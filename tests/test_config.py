@@ -101,6 +101,11 @@ def test_packet_loss_thesis_config():
     raw_rdc = [s for s in raw["schemes"] if s.get("rdc")]
     assert [s["name"] for s in raw_rdc] == ["D+DZ+RPS", "D+DZ+RPS3"]
     assert not any(nack_keys & set(s) for s in raw_rdc)  # 既定値を変えれば、この設定の D+DZ+RPS / D+DZ+RPS3 もそれになる
+    # 今の既定は F5（frame、しきい値 5%）
+    from splitcomp.temporal.nack import DEFAULT_THRESHOLDS
+
+    assert {s.name: (s.nack, s.nack_threshold, DEFAULT_THRESHOLDS[s.nack]) for s in cfg.schemes if s.rdc} == {
+        "D+DZ+RPS": ("frame", None, 0.05), "D+DZ+RPS3": ("frame", None, 0.05)}
     # ほかの設定の「元の D+DZ+RPS」は nack: any を明示する（既定値を変えても変わらない）
     assert {s.name: s.nack for s in full.schemes if s.rdc} == {"D+DZ+RPS": "any", "D+DZ+RPS3": "any"}
     raw_full = yaml.safe_load((CONFIGS / "packet_loss_ucf101.yaml").read_text(encoding="utf-8"))

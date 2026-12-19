@@ -201,8 +201,9 @@ class TemporalSchemeConfig:
     feedback_delay: int = 1
     #: D+DZ+RPS でクラウドが NACK を返す条件（splitcomp.temporal.nack）。"any"（1 パケットでも落ちたら。元の D+DZ+RPS）/ "keep_i" /
     #: "count" / "frame" / "chain" / "estimate" / "excess" / "damage" / "quantile" / "rdo"（例: D+DZ+RPS+KI / D+DZ+RPS+C5 / D+DZ+RPS+Q50 / D+DZ+RPS+RDO）。
-    #: rdc: true のときだけ使う。
-    nack: str = "any"
+    #: rdc: true のときだけ使う。既定は "frame"（しきい値の既定 0.05 と合わせて、そのフレームで欠けた要素が 5% を超えたら NACK。
+    #: NACK ポリシーの比較で最も良かった D+DZ+RPS+F5 と同じ）。2026-12-19 までの既定は "any"。
+    nack: str = "frame"
     #: NACK ポリシーのしきい値（意味はポリシーごと。None ならポリシーの既定値）。
     nack_threshold: float | None = None
     #: estimate / excess / quantile でパケット損失率を推定するフレーム数（クリップの最初の n フレーム）。None なら全フレームで

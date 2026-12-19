@@ -19,7 +19,8 @@ NACK しなかったフレームは、届かなかった要素を concealment（
     keep_i   : I フレームは必ず許容する。P フレームは 1 パケットでも落ちたら NACK。GoP 先頭の I フレームが常に参照先として残るので、
                参照先が無くなって I フレームを送り直すことがなくなる
     count    : 落ちたパケット数が threshold（既定 1）を超えたら NACK
-    frame    : そのフレームで落ちた要素の割合が threshold（既定 0.02）を超えたら NACK。許容するパケット数がパケット数に比例する
+    frame    : そのフレームで落ちた要素の割合が threshold（既定 0.05）を超えたら NACK。許容するパケット数がパケット数に比例する。
+               TemporalSchemeConfig.nack の既定（D+DZ+RPS+F5 と同じ。NACK ポリシーの比較で最も良かった）
     chain    : 参照の連鎖に沿って足した欠損率 D(t) = D(参照先) + 欠損率(t)（I フレームは D = 欠損率）が threshold（既定 0.05）を
                超えたら NACK。許容したずれが GoP の中で積み重なりすぎるのを防ぐ
     estimate : 最初の window フレーム（既定 3）でパケット損失率 p̂ を推定する（その間は keep_i と同じ）。以降は、k パケットの
@@ -77,7 +78,7 @@ DEFAULT_THRESHOLDS: dict[str, float | None] = {
     "any": None,
     "keep_i": None,
     "count": 1,
-    "frame": 0.02,
+    "frame": 0.05,  # 2026-12-19 までは 0.02（しきい値を省いた frame を使った実行は無い）
     "chain": 0.05,
     "estimate": 0.5,
     "excess": 2.0,

@@ -64,7 +64,7 @@ schemes:
   - {name: D+DZ, scheme: dpcm, p_quant: dz}                                                  # BD の基準（NACK なし）
   - {name: D+DZ+RPS, scheme: dpcm, p_quant: dz, rdc: true, nack: any}
   - {name: D+DZ+RPS+KI, scheme: dpcm, p_quant: dz, rdc: true, nack: keep_i}
-  - {name: D+DZ+RPS+NI, scheme: dpcm, p_quant: dz, rdc: true, rdc_fallback: ref}
+  - {name: D+DZ+RPS+NI, scheme: dpcm, p_quant: dz, rdc: true, nack: any, rdc_fallback: ref}
   - {name: D+DZ+RPS+N1, scheme: dpcm, p_quant: dz, rdc: true, nack: count, nack_threshold: 1}
   - {name: D+DZ+RPS+N3, scheme: dpcm, p_quant: dz, rdc: true, nack: count, nack_threshold: 3}
   - {name: D+DZ+RPS+F2, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.02}
