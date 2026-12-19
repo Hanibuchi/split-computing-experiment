@@ -33,7 +33,7 @@ bits の代わりに方式の qp の一覧でループし、results.csv の qp �
 
 端末側の符号化（I/P の判定・差分の計算・量子化・エントロピー・パケット分割）はロスによらないので、
 クリップごとに (方式, ビット数) ごとに 1 回だけ行い、その結果を全ての損失条件・シードで使い回す。
-ただし RDC は端末の符号化がフィードバック（= ロス）に依存するので、条件ごとに符号化と復号を交互に行う（:func:`rdc_clip`）。
+ただし RDC・SDC は端末の符号化がフィードバック（= ロス）に依存するので、条件ごとに符号化と復号を交互に行う（:func:`rdc_clip`・:func:`_sync_recon`）。
 RDC でフィードバックによって符号化し直したフレームのパケット分割は、量子化インデックスが同じなら損失条件をまたいで使い回す。
 
 並列化: 1 クリップの (方式, ビット数) 1 組を 1 タスクとして、ワーカープロセス（--workers。既定はジョブに割り当てられた
@@ -1180,7 +1180,7 @@ def main() -> None:
     # 1 クリップのタスク = (方式の番号, ビット数)。結果はこの順（以前の版のループの順）に足し込む
     # codec（H.264）の方式は、ビット数の代わりに方式の QP の一覧でループする
     tasks = [(si, bits) for si in range(len(cfg.schemes)) for bits in scheme_rates(cfg, cfg.schemes[si])]
-    # 投入は重い RDC（損失条件ごとに符号化し直す）から先にする（待ち時間を減らすため。結果の順には影響しない）
+    # 投入は重い RDC・SDC（損失条件ごとに符号化し直す）から先にする（待ち時間を減らすため。結果の順には影響しない）
     submit_order = sorted(range(len(tasks)), key=lambda i: not (cfg.schemes[tasks[i][0]].rdc or cfg.schemes[tasks[i][0]].sync))
 
     with ResultWriter(run_dir) as writer, ResultWriter(run_dir, "gop_curve") as curve_writer:

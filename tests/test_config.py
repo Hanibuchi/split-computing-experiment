@@ -77,11 +77,11 @@ def test_packet_loss_main_config():
 
 
 def test_packet_loss_thesis_config():
-    """卒論のメイン実験（packet_loss_ucf101_thesis.yaml）: 方式 9 つ、Bernoulli と単純 Gilbert（L = 2/3/4）、ほかは本番と同じ。"""
+    """卒論のメイン実験（packet_loss_ucf101_thesis.yaml）: 方式 11（提案手法 SDC / SDC3 を含む）、Bernoulli と単純 Gilbert（L = 2/3/4）、ほかは本番と同じ。"""
     full = load_config(PacketLossConfig, CONFIGS / "packet_loss_ucf101.yaml")
     cfg = load_config(PacketLossConfig, CONFIGS / "packet_loss_ucf101_thesis.yaml")
     assert [s.name for s in cfg.schemes] == [
-        "F+Sym", "D+Sym", "D+DZ", "RDC", "RDC3", "D+DZ+FEC10", "D+DZ+FEC25", "D+DZ+G10", "D+DZ+G5",
+        "F+Sym", "D+Sym", "D+DZ", "SDC", "SDC3", "RDC", "RDC3", "D+DZ+FEC10", "D+DZ+FEC25", "D+DZ+G10", "D+DZ+G5",
     ]
     # 本番と同じ名前の方式は、定義も本番と同じ（ARQ・H264 などは入れない）。RDC の NACK の条件だけは既定値に任せる
     import dataclasses
@@ -91,7 +91,11 @@ def test_packet_loss_thesis_config():
     same = {s.name: s for s in full.schemes}
     nack_keys = {"nack", "nack_threshold", "nack_window", "rdc_fallback"}
     strip = lambda s: {k: v for k, v in dataclasses.asdict(s).items() if k not in nack_keys}
-    assert all(strip(s) == strip(same[s.name]) for s in cfg.schemes)
+    assert all(strip(s) == strip(same[s.name]) for s in cfg.schemes if s.name not in ("SDC", "SDC3"))
+    # SDC / SDC3 は本番に無いので、SDC の小実験（packet_loss_ucf101_sdc.yaml）の定義と同じことを確かめる
+    sdc = {s.name: s for s in load_config(PacketLossConfig, CONFIGS / "packet_loss_ucf101_sdc.yaml").schemes}
+    assert all(dataclasses.asdict(s) == dataclasses.asdict(sdc[s.name]) for s in cfg.schemes if s.name in ("SDC", "SDC3"))
+    assert {s.name: (s.sync, s.feedback_delay) for s in cfg.schemes if s.sync} == {"SDC": (True, 1), "SDC3": (True, 3)}
     assert not any(s.arq or s.codec for s in cfg.schemes)
     raw = yaml.safe_load((CONFIGS / "packet_loss_ucf101_thesis.yaml").read_text(encoding="utf-8"))
     raw_rdc = [s for s in raw["schemes"] if s.get("rdc")]
