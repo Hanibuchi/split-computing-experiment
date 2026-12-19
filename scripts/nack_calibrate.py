@@ -1,4 +1,4 @@
-"""RDC の NACK ポリシー rdo（splitcomp.temporal.nack.Rdo）の校正値を、モデル（分割点）× ビット数ごとに測る。
+"""D+DZ+RPS の NACK ポリシー rdo（splitcomp.temporal.nack.Rdo）の校正値を、モデル（分割点）× ビット数ごとに測る。
 
 rdo は「NACK したときの精度の得」と「送信量の損」を BD-rate の交換レートで比べて NACK するかを決める。そのために要る、
 ロス率によらない（モデルと符号化だけで決まる）値をオフラインで 1 回だけ測る:
@@ -14,7 +14,7 @@ rdo は「NACK したときの精度の得」と「送信量の損」を BD-rate
     μ              : ロスなしの R–A 曲線の、そのビット数での傾き d ln R / dA（ビット数の隣の点との差分。BD-rate の交換レート）
 
 評価に使う 30 本（selection: paper）とは重ならないクリップ（selection: random。PAPER_CLIPS の動画は選ばれない）で測る。
-方式は、設定の nack: rdo の方式（無ければ RDC という名前の方式）の符号化（dpcm・P の量子化・ステップ幅）を使う。
+方式は、設定の nack: rdo の方式（無ければ D+DZ+RPS という名前の方式）の符号化（dpcm・P の量子化・ステップ幅）を使う。
 targets・bits・gop・mtu・shuffle・concealment は設定のものを使う。校正したビット数の一覧と GoP 長も JSON に書き、
 packet_loss_sweep.py は評価の bits・GoP と一致するかを確かめる（μ はビット数の隣の点との差分なので、bits が違うと値が変わる）。
 
@@ -64,21 +64,21 @@ DAMAGE_BINS = 12
 
 
 def rdo_scheme(cfg: PacketLossConfig):
-    """校正に使う方式（nack: rdo の方式。無ければ RDC という名前の方式）。"""
+    """校正に使う方式（nack: rdo の方式。無ければ D+DZ+RPS という名前の方式）。"""
     for s in cfg.schemes:
         if s.rdc and s.nack == "rdo":
             return s
     for s in cfg.schemes:
-        if s.name == "RDC":
+        if s.name == "D+DZ+RPS":
             return s
-    raise SystemExit("設定に nack: rdo の方式も RDC という名前の方式もありません（どの符号化で測るか決められません）")
+    raise SystemExit("設定に nack: rdo の方式も D+DZ+RPS という名前の方式もありません（どの符号化で測るか決められません）")
 
 
 @torch.no_grad()
 def gap_rates(feats: torch.Tensor, cfg, scheme, bits: int, frames, recon: torch.Tensor) -> dict[int, list[float]]:
     """参照の距離 g ごとに、P フレーム t が t − g（ロスなしの復元値）を参照したときの送信バイト数を返す（g → 値のリスト）。
 
-    RDC で参照し直したフレームと同じく、ステップ幅は直近の I フレームの q から決める（p_step: intra。adaptive なら差分から）。
+    D+DZ+RPS で参照し直したフレームと同じく、ステップ幅は直近の I フレームの q から決める（p_step: intra。adaptive なら差分から）。
     g = 1 はロスなしの符号化そのものなので、呼び出し側で測る。
     """
     enc = make_encoder(cfg, scheme, bits)

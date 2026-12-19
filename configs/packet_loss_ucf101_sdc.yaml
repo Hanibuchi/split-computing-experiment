@@ -2,20 +2,20 @@
 # scripts/packet_loss_sweep.py 用の設定: SDC（Synchronized Delta Coding）の小実験
 #   SDC は動画符号化のエラートラッキングの考え方を使う。クラウドは、パケットが落ちたフレームについて「どのパケットが落ちたか」
 #   （パケット数ビットのビット列）を返し、端末はクラウドの復号（concealment 込み）を再現して、クラウドが実際に持つ f̂ との差分で
-#   P フレームを送る。ずれは報告が届くまでの feedback_delay フレームで消え、RDC のような NACK のしきい値も、参照できるフレームが
+#   P フレームを送る。ずれは報告が届くまでの feedback_delay フレームで消え、D+DZ+RPS のような NACK のしきい値も、参照できるフレームが
 #   無いときの I フレームへの逃げも無い。仕組みは src/splitcomp/temporal/coding.py の説明を参照。
 #
 #   configs/packet_loss_ucf101_nack.yaml を base として読み（targets 4 条件・シード 3 つ・クリップ 30 本など）、
 #   schemes / bits / losses を置き換える。ビット数と損失は packet_loss_ucf101_nack_adaptive.yaml と同じ。
 #   方式:
 #     D+DZ   : BD の基準（フィードバックなし。符号化 1 回で軽い）
-#     RDC    : 元の RDC（1 パケットでも落ちたら NACK）。rdc_policies.md に RDC を基準にした BD 値の表も出る
-#     RDC+F5 : これまでの NACK ポリシーで最良だったもの（そのフレームで欠けた要素が 5% を超えたら NACK）
+#     D+DZ+RPS    : 元の D+DZ+RPS（1 パケットでも落ちたら NACK）。rdc_policies.md に D+DZ+RPS を基準にした BD 値の表も出る
+#     D+DZ+RPS+F5 : これまでの NACK ポリシーで最良だったもの（そのフレームで欠けた要素が 5% を超えたら NACK）
 #     SDC    : ロス報告が次のフレームまでに届く
-#     SDC3   : ロス報告が 3 フレーム後に届く（RDC3 に当たる遅れ）
-#   RDC / RDC+F5 の定義は packet_loss_ucf101_nack.yaml と同じにしてある。
+#     SDC3   : ロス報告が 3 フレーム後に届く（D+DZ+RPS3 に当たる遅れ）
+#   D+DZ+RPS / D+DZ+RPS+F5 の定義は packet_loss_ucf101_nack.yaml と同じにしてある。
 #   時間のほとんどはフィードバックを使う方式（損失条件ごとに符号化し直す）で、4 方式 × 3 ビット数 × 5 条件 = 60
-#   （nack_adaptive の RDC 系は 75）。
+#   （nack_adaptive の D+DZ+RPS 系は 75）。
 #
 #   実行: python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_sdc.yaml
 #   Slurm クラスタ（target が 4 つなので --array=0-3 を付ける）:
@@ -28,8 +28,8 @@ experiment_name: packet_loss_ucf101_sdc
 
 schemes:
   - {name: D+DZ, scheme: dpcm, p_quant: dz}                                   # BD の基準（フィードバックなし）
-  - {name: RDC, scheme: dpcm, p_quant: dz, rdc: true, nack: any}               # 元の RDC
-  - {name: RDC+F5, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.05}  # NACK ポリシーの最良
+  - {name: D+DZ+RPS, scheme: dpcm, p_quant: dz, rdc: true, nack: any}               # 元の D+DZ+RPS
+  - {name: D+DZ+RPS+F5, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.05}  # NACK ポリシーの最良
   - {name: SDC, scheme: dpcm, p_quant: dz, sync: true, feedback_delay: 1}    # ロス報告が次のフレームまでに届く
   - {name: SDC3, scheme: dpcm, p_quant: dz, sync: true, feedback_delay: 3}   # ロス報告が 3 フレーム後に届く
 

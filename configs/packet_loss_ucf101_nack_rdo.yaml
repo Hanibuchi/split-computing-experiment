@@ -1,21 +1,21 @@
 # =====================================================================
-# scripts/packet_loss_sweep.py 用の設定: RD 最適化の NACK ポリシー（RDC+RDO）の確認
+# scripts/packet_loss_sweep.py 用の設定: RD 最適化の NACK ポリシー（D+DZ+RPS+RDO）の確認
 #   configs/packet_loss_ucf101_nack.yaml を base として読み、schemes / bits / losses だけを置き換える
 #   （targets・GoP・MTU・クリップ 30 本・シード 3 つなどは nack と同じ）。
 #
 #   ねらい:
-#     RDC+F5（欠けた要素が 5% を超えたら NACK）が今の最良だが、最適なしきい値はロス率とモデルで変わる
-#     （nack_tune では RN-L1・p=0.1 で F10 が最良、F5 は +84%）。RDC+Q（ロス率に追従する分位点）は RN-L1 では良いが Eff-S4 で負ける。
-#     RDC+RDO は、NACK したときの「精度の得」と「送信量の損」を BD-rate の交換レート μ（ロスなしの R–A 曲線の傾き）で比べて決める。
+#     D+DZ+RPS+F5（欠けた要素が 5% を超えたら NACK）が今の最良だが、最適なしきい値はロス率とモデルで変わる
+#     （nack_tune では RN-L1・p=0.1 で F10 が最良、F5 は +84%）。D+DZ+RPS+Q（ロス率に追従する分位点）は RN-L1 では良いが Eff-S4 で負ける。
+#     D+DZ+RPS+RDO は、NACK したときの「精度の得」と「送信量の損」を BD-rate の交換レート μ（ロスなしの R–A 曲線の傾き）で比べて決める。
 #     得は「欠けたずれ e と一致率の低下 δ(e)」、損は「参照の距離ごとの送信量 ρ(g)」で見積もり、どちらもモデル × ビット数ごとに
 #     オフラインで測った校正値を使う。ロス率はその場で推定した p̂ として、これから足されるずれと、送り直した I フレームがまた欠ける確率に入る。
-#     RDC+RDO-D は校正なし版。一致率ではなく特徴の誤差で得を測り、交換レート λ = −d ln R / dD も受け取ったフレームから
+#     D+DZ+RPS+RDO-D は校正なし版。一致率ではなく特徴の誤差で得を測り、交換レート λ = −d ln R / dD も受け取ったフレームから
 #     その場で求める（事前の測定もデータも要らず、再学習も校正も不要という利点を保てる）。一致率が誤差の出どころ（量子化か欠けか）に
-#     よらず特徴の誤差の合計で決まるなら、モデルの性質が打ち消し合うので RDC+RDO と同じ判断になるはず。
+#     よらず特徴の誤差の合計で決まるなら、モデルの性質が打ち消し合うので D+DZ+RPS+RDO と同じ判断になるはず。
 #     ロス率ごとに調整する変数が無いので、
-#       1. RDC+RDO がどのロス率・モデルでも、その条件で一番良い F（後知恵の最良）に近いか
+#       1. D+DZ+RPS+RDO がどのロス率・モデルでも、その条件で一番良い F（後知恵の最良）に近いか
 #       2. 交換レートの倍率（RDO50 = μ×0.5 / RDO200 = μ×2）を変えても 1 倍が最良か（= 倍率もロス率に依存しないか）
-#       3. 校正なしの RDC+RDO-D が RDC+RDO にどれだけ近いか（近ければ校正は要らない。離れていれば、モデルの感度 δ(e) が効いている）
+#       3. 校正なしの D+DZ+RPS+RDO-D が D+DZ+RPS+RDO にどれだけ近いか（近ければ校正は要らない。離れていれば、モデルの感度 δ(e) が効いている）
 #     を確かめる。
 #
 #   手順（校正が先。校正値が無いと止まる）:
@@ -28,8 +28,8 @@
 #   校正のビット数は、この設定の bits（2 / 4 / 8）。μ はビット数の隣の点との差分なので、bits を変えたら校正し直す。
 #
 #   損失: ロスなし、Bernoulli 0.01 / 0.05 / 0.1、Gilbert（L=4）0.05 / 0.1（本番の損失条件の部分集合）
-#   実行時間: 「RDC 系の方式数 × ビット数 × ロスあり条件の数」にほぼ比例する。7 × 3 × 5 = 105 で、nack_tune（72）の約 1.5 倍。
-#     RDC+RDO-D はフレームごとに 1 bit 粗い量子化とエントロピーの計算が増えるので、ほかの RDC 系より少し重い。
+#   実行時間: 「D+DZ+RPS 系の方式数 × ビット数 × ロスあり条件の数」にほぼ比例する。7 × 3 × 5 = 105 で、nack_tune（72）の約 1.5 倍。
+#     D+DZ+RPS+RDO-D はフレームごとに 1 bit 粗い量子化とエントロピーの計算が増えるので、ほかの D+DZ+RPS 系より少し重い。
 #   結果を見るときの注意: ビット数が nack と違うので、BD 値は nack の結果とは直接比べず、この実行の中で比べる。
 # =====================================================================
 
@@ -39,13 +39,13 @@ experiment_name: packet_loss_ucf101_nack_rdo
 # 方式は packet_loss_ucf101_nack.yaml に登録したものから選ぶ（定義をそろえるため、名前と設定は nack と同じにする）
 schemes:
   - {name: D+DZ, scheme: dpcm, p_quant: dz}                                                  # BD の基準（NACK なし）
-  - {name: RDC, scheme: dpcm, p_quant: dz, rdc: true, nack: any}                             # 元の RDC（1 パケットでも落ちたら NACK）
-  - {name: RDC+F5, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.05}  # 固定しきい値（今の最良）
-  - {name: RDC+F10, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.1}  # 高ロスで F5 より良かった固定しきい値
-  - {name: RDC+RDO, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_calibration: runs/nack_calibration}
-  - {name: RDC+RDO50, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_threshold: 0.5, nack_calibration: runs/nack_calibration}
-  - {name: RDC+RDO200, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_threshold: 2.0, nack_calibration: runs/nack_calibration}
-  - {name: RDC+RDO-D, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo_d}                    # 校正なし版
+  - {name: D+DZ+RPS, scheme: dpcm, p_quant: dz, rdc: true, nack: any}                             # 元の D+DZ+RPS（1 パケットでも落ちたら NACK）
+  - {name: D+DZ+RPS+F5, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.05}  # 固定しきい値（今の最良）
+  - {name: D+DZ+RPS+F10, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.1}  # 高ロスで F5 より良かった固定しきい値
+  - {name: D+DZ+RPS+RDO, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_calibration: runs/nack_calibration}
+  - {name: D+DZ+RPS+RDO50, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_threshold: 0.5, nack_calibration: runs/nack_calibration}
+  - {name: D+DZ+RPS+RDO200, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_threshold: 2.0, nack_calibration: runs/nack_calibration}
+  - {name: D+DZ+RPS+RDO-D, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo_d}                    # 校正なし版
 
 bits: [2, 4, 8]
 

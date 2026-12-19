@@ -67,7 +67,7 @@ def test_packet_loss_main_config():
     assert {l.name for l in cfg.losses} == {"bernoulli", "gilbert"}
     assert sum(l.p == 0 for l in cfg.losses) == 1  # agreement_drop の基準
     assert [s.name for s in cfg.schemes] == [
-        "F+Sym", "D+Sym", "D+DZ", "D+DZ+QA", "D+DZ+S2", "D+DZ+S5", "RDC", "RDC3", "D+DZ+FEC10", "D+DZ+FEC25",
+        "F+Sym", "D+Sym", "D+DZ", "D+DZ+QA", "D+DZ+S2", "D+DZ+S5", "D+DZ+RPS", "D+DZ+RPS3", "D+DZ+FEC10", "D+DZ+FEC25",
         "D+DZ+G10", "D+DZ+G5", "D+DZ+ARQ1", "D+DZ+ARQ", "H264",
     ]
     # q を I フレームにそろえる工夫の効果を見る D+DZ+QA だけが論文の設定（adaptive）
@@ -81,9 +81,9 @@ def test_packet_loss_thesis_config():
     full = load_config(PacketLossConfig, CONFIGS / "packet_loss_ucf101.yaml")
     cfg = load_config(PacketLossConfig, CONFIGS / "packet_loss_ucf101_thesis.yaml")
     assert [s.name for s in cfg.schemes] == [
-        "F+Sym", "D+Sym", "D+DZ", "SDC", "SDC3", "RDC", "RDC3", "D+DZ+FEC10", "D+DZ+FEC25", "D+DZ+G10", "D+DZ+G5",
+        "F+Sym", "D+Sym", "D+DZ", "SDC", "SDC3", "D+DZ+RPS", "D+DZ+RPS3", "D+DZ+FEC10", "D+DZ+FEC25", "D+DZ+G10", "D+DZ+G5",
     ]
-    # 本番と同じ名前の方式は、定義も本番と同じ（ARQ・H264 などは入れない）。RDC の NACK の条件だけは既定値に任せる
+    # 本番と同じ名前の方式は、定義も本番と同じ（ARQ・H264 などは入れない）。D+DZ+RPS の NACK の条件だけは既定値に任せる
     import dataclasses
 
     import yaml
@@ -99,10 +99,10 @@ def test_packet_loss_thesis_config():
     assert not any(s.arq or s.codec for s in cfg.schemes)
     raw = yaml.safe_load((CONFIGS / "packet_loss_ucf101_thesis.yaml").read_text(encoding="utf-8"))
     raw_rdc = [s for s in raw["schemes"] if s.get("rdc")]
-    assert [s["name"] for s in raw_rdc] == ["RDC", "RDC3"]
-    assert not any(nack_keys & set(s) for s in raw_rdc)  # 既定値を変えれば、この設定の RDC / RDC3 もそれになる
-    # ほかの設定の「元の RDC」は nack: any を明示する（既定値を変えても変わらない）
-    assert {s.name: s.nack for s in full.schemes if s.rdc} == {"RDC": "any", "RDC3": "any"}
+    assert [s["name"] for s in raw_rdc] == ["D+DZ+RPS", "D+DZ+RPS3"]
+    assert not any(nack_keys & set(s) for s in raw_rdc)  # 既定値を変えれば、この設定の D+DZ+RPS / D+DZ+RPS3 もそれになる
+    # ほかの設定の「元の D+DZ+RPS」は nack: any を明示する（既定値を変えても変わらない）
+    assert {s.name: s.nack for s in full.schemes if s.rdc} == {"D+DZ+RPS": "any", "D+DZ+RPS3": "any"}
     raw_full = yaml.safe_load((CONFIGS / "packet_loss_ucf101.yaml").read_text(encoding="utf-8"))
     assert all(s.get("nack") == "any" for s in raw_full["schemes"] if s.get("rdc"))
     assert sum(l.p == 0 for l in cfg.losses) == 1
@@ -123,17 +123,19 @@ def test_packet_loss_thesis_config():
 
 
 def test_legacy_config_is_read_as_rdc(tmp_path):
-    """旧名（D+DZ+RPS / rps: true、さらに古い D+DZ+PRS / prs: true）の設定も、RDC の設定として読める（以前の実行フォルダを --resume するため）。"""
+    """旧名（RDC / RDC3 / RDC+F5、さらに古い D+DZ+PRS / prs: true）や rps: true の設定も、D+DZ+RPS の設定として読める（以前の実行フォルダを --resume するため）。"""
     path = _write(tmp_path / "old.yaml", {"schemes": [
         {"name": "D+DZ", "scheme": "dpcm", "p_quant": "dz"},
         {"name": "D+DZ+PRS3", "scheme": "dpcm", "p_quant": "dz", "prs": True, "feedback_delay": 3},
         {"name": "D+DZ+QI+PRS", "scheme": "dpcm", "p_quant": "dz", "prs": True},
         {"name": "D+DZ+RPS", "scheme": "dpcm", "p_quant": "dz", "rps": True},
         {"name": "D+DZ+RPS+FEC", "scheme": "dpcm", "p_quant": "dz", "rps": True, "fec": 0.25},
+        {"name": "RDC3", "scheme": "dpcm", "p_quant": "dz", "rdc": True, "feedback_delay": 3},
+        {"name": "RDC+F5", "scheme": "dpcm", "p_quant": "dz", "rdc": True, "nack": "frame", "nack_threshold": 0.05},
     ]})
     cfg = load_config(PacketLossConfig, path)
-    assert [s.name for s in cfg.schemes] == ["D+DZ", "RDC3", "RDC+QI", "RDC", "RDC+FEC"]
-    assert [s.rdc for s in cfg.schemes] == [False, True, True, True, True]
+    assert [s.name for s in cfg.schemes] == ["D+DZ", "D+DZ+RPS3", "D+DZ+RPS+QI", "D+DZ+RPS", "D+DZ+RPS+FEC", "D+DZ+RPS3", "D+DZ+RPS+F5"]
+    assert [s.rdc for s in cfg.schemes] == [False, True, True, True, True, True, True]
     assert cfg.schemes[1].feedback_delay == 3
     for keys in (("prs", "rdc"), ("rps", "rdc"), ("prs", "rps")):
         with pytest.raises(KeyError):
@@ -141,14 +143,18 @@ def test_legacy_config_is_read_as_rdc(tmp_path):
 
 
 def test_legacy_result_rows_are_renamed():
-    """旧名の結果の行は、列 rps / prs → rdc・方式名を RDC の名前に読み替える（列の順は保つ。ほかの名前は変えない）。"""
+    """旧名の結果の行は、列 rps / prs → rdc・方式名（RDC 系・D+DZ+PRS）を D+DZ+RPS の名前に読み替える（列の順は保つ。ほかの名前は変えない）。"""
     for col, name in (("prs", "D+DZ+PRS3"), ("rps", "D+DZ+RPS3")):
         row = {"model": "resnet50", "scheme": name, "bits": 4, col: True, "feedback_delay": 3}
-        assert upgrade_legacy_rdc_row(row) == {"model": "resnet50", "scheme": "RDC3", "bits": 4, "rdc": True, "feedback_delay": 3}
+        assert upgrade_legacy_rdc_row(row) == {"model": "resnet50", "scheme": "D+DZ+RPS3", "bits": 4, "rdc": True, "feedback_delay": 3}
         assert list(upgrade_legacy_rdc_row(row)) == ["model", "scheme", "bits", "rdc", "feedback_delay"]
-    assert upgrade_legacy_rdc_row({"scheme": "D+DZ+PRS"}) == {"scheme": "RDC"}  # gop_curve の行（rps 列なし）
-    assert upgrade_legacy_rdc_row({"scheme": "D+DZ+RPS"}) == {"scheme": "RDC"}
-    for name in ("D+DZ", "F+Sym", "D+DZ+FEC10", "D+DZ+QI", "RDC", "RDC3", "RDC+FEC", "H264"):
+    assert upgrade_legacy_rdc_row({"scheme": "D+DZ+PRS"}) == {"scheme": "D+DZ+RPS"}  # gop_curve の行（rps 列なし）
+    assert upgrade_legacy_rdc_row({"scheme": "D+DZ+RPS"}) == {"scheme": "D+DZ+RPS"}
+    # RDC と呼んでいた頃の結果（rdc 列はそのまま）
+    assert upgrade_legacy_rdc_row({"scheme": "RDC3", "rdc": True}) == {"scheme": "D+DZ+RPS3", "rdc": True}
+    for old, new in (("RDC", "D+DZ+RPS"), ("RDC+F5", "D+DZ+RPS+F5"), ("RDC+RDO-D", "D+DZ+RPS+RDO-D"), ("D+DZ+QI+RPS", "D+DZ+RPS+QI")):
+        assert upgrade_legacy_rdc_name(old) == new
+    for name in ("D+DZ", "F+Sym", "D+DZ+FEC10", "D+DZ+QI", "D+DZ+RPS", "D+DZ+RPS3", "D+DZ+RPS+FEC", "D+DZ+RPS+F5", "SDC", "SDC3", "H264"):
         assert upgrade_legacy_rdc_name(name) == name
 
 

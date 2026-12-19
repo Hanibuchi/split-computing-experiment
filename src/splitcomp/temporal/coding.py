@@ -17,7 +17,7 @@ P フレームで送るものは方式によって違う:
 
     例（n = 2, GoP = 6）:  0(I) ← 1, 0 ← 2 ← 4,  1 ← 3 ← 5
 
-RDC（Re-anchored Delta Coding, rdc=True。動画符号化の RPS: Reference Picture Selection を中間特徴に応用）:
+D+DZ+RPS（rdc=True。動画符号化の RPS: Reference Picture Selection を中間特徴に応用）:
     クラウドは、壊れたフレームの番号だけを NACK として端末に返す（既定の nack: any ではパケットが 1 つでも落ちたフレーム。
     どのロスで NACK するかは NACK ポリシー :mod:`.nack` で決める。届いたフレームについては何も返さないので、
     フィードバックはロスが起きたときの数バイトだけで、端末→クラウドの送信量は増えない）。端末は NACK を :meth:`TemporalEncoder.nack` で受け取り、
@@ -27,7 +27,7 @@ RDC（Re-anchored Delta Coding, rdc=True。動画符号化の RPS: Reference Pic
         1. 通常の参照 max(t − n, GoP 先頭) 以前で、無事な最新のフレーム
         2. それが無ければ、t より前で無事な最新のフレーム（多系列で、系列の先頭側がすべて壊れたとき）
         3. それも無ければ（GoP 先頭の I フレームが壊れたとき）、そのフレームを I フレームにする（rdc_fallback="intra"。既定）。
-           rdc_fallback="ref" なら I フレームにせず、壊れていても通常の参照 max(t − n, GoP 先頭) を参照する（例: RDC+NI）
+           rdc_fallback="ref" なら I フレームにせず、壊れていても通常の参照 max(t − n, GoP 先頭) を参照する（例: D+DZ+RPS+NI）
 
     とする。ロスがなければ rdc=False と全く同じ符号化になる。どのフレームを NACK するか（少しのロスを許容するか）は
     クラウド側の NACK ポリシー（:mod:`.nack`）で決める。参照先はパケットヘッダの「種類」u8 の残り 7 ビットに
@@ -39,7 +39,7 @@ SDC（Synchronized Delta Coding, sync=True。動画符号化のエラートラ�
     クラウドの復号を自分で再現して、クラウドが実際に持っている f̂ を知ることができる（:meth:`TemporalEncoder.report_loss`）。
     P フレームは、端末自身の f̂ ではなく「クラウドが実際に持つ参照先の f̂」との差分で送る。そのため、ロスによるずれは
     報告が届いた後の P フレームから直り始める（I フレームの欠けも、その後の P フレームで埋まっていく）。
-    RDC と違い、NACK する／しないの判断（しきい値）も、参照できるフレームが無いときの I フレームへの逃げも無い。
+    D+DZ+RPS と違い、NACK する／しないの判断（しきい値）も、参照できるフレームが無いときの I フレームへの逃げも無い。
     報告がまだ届いていないフレームは、全て届いたとみなす。差分が大きすぎて量子化の範囲を超えた分（飽和）は、
     次のフレーム以降で埋まっていく（低ビットでは数フレームかかる。修正を運ぶ P フレーム自体が落ちれば、それもまた報告される）。
     パケットが全て落ちたフレームも、クラウドはフレーム番号の欠けで気づいて報告できる前提とする。
@@ -51,12 +51,12 @@ P フレームのステップ幅（p_step。既定は intra）:
                差分が小さければ q も同じ割合で小さくなるので、インデックスの分布の形（= エントロピー・送信量）は
                I フレームとあまり変わらない。差分にした効果は量子化誤差が小さくなる形で表れる
     intra    : P フレームの q を、直近の I フレームの q × p_step_scale に固定する。差分が小さいほどインデックスが 0 付近に集まり、
-               送信量が減る。差分が ±2^(b−1)·q を超えた要素はクリップ（飽和）される。RDC で P フレームの代わりに I フレームにしたときは、
+               送信量が減る。差分が ±2^(b−1)·q を超えた要素はクリップ（飽和）される。D+DZ+RPS で P フレームの代わりに I フレームにしたときは、
                そのフレームの q に切り替える。q は毎フレームのパケットのヘッダで送っているので、復号器は変わらない。
                本基盤の既定（論文の設定ではない）。送信量が減り、送信量をそろえると一致率も同等以上になるので既定にしている
 
 パケットロスの扱い:
-    フィードバックの無い方式（RDC・SDC 以外）では、端末（:class:`TemporalEncoder`）はロスを知らない。そのため DPCM でロスが起きると
+    フィードバックの無い方式（D+DZ+RPS・SDC 以外）では、端末（:class:`TemporalEncoder`）はロスを知らない。そのため DPCM でロスが起きると
     端末とクラウドの f̂ がずれ、そのずれは次の I フレームまで残る。
     クラウド（:class:`TemporalDecoder`）は届かなかった要素を concealment で補う:
 
@@ -113,10 +113,10 @@ class TemporalEncoder:
         theta: スパース化しきい値（|x| < theta·R を量子化前に 0 にする。I/P 共通）。
         streams: 系列数 n。P フレームは max(t − n, GoP 先頭) のフレームを参照する。1 で通常の DwD / DPCM。
         full_range: True なら量子化の値を [−R, R] に収める（インデックスは ±2^(b−1) で b ビットに収まらない。論文の再現用）。
-        rdc: True ならクラウドからの NACK（:meth:`nack`）を受けて、クラウド側で壊れていないフレームを参照する（RDC）。fd では使えない。
+        rdc: True ならクラウドからの NACK（:meth:`nack`）を受けて、クラウド側で壊れていないフレームを参照する（D+DZ+RPS）。fd では使えない。
         p_step: P フレームのステップ幅の決め方 "intra"（直近の I フレームの q に固定。既定）/ "adaptive"（毎フレーム決め直す）。
         p_step_scale: p_step="intra" のときの倍率（P フレームの q = I フレームの q × p_step_scale）。
-        rdc_fallback: RDC で参照できる無事なフレームが無いときの振る舞い。"intra" ならそのフレームを I フレームにする（既定）、
+        rdc_fallback: D+DZ+RPS で参照できる無事なフレームが無いときの振る舞い。"intra" ならそのフレームを I フレームにする（既定）、
             "ref" なら壊れていても通常の参照先を参照する P フレームにする。
         sync: True ならクラウドからのロス報告（:meth:`report_loss`）を受けて、クラウドが実際に持つ f̂ との差分で P フレームを送る（SDC）。
             dpcm だけで使え、rdc とは併用できない。
@@ -360,7 +360,7 @@ class TemporalDecoder:
                 fill = prev if self.concealment == "hold" else torch.zeros_like(value)
                 new = torch.where(received, new, fill)
         self.prev_hat = new.view(frame.shape)
-        # I フレームより前のフレームは後で参照されないので捨てる（RDC では今の ref より古いフレームを後で参照することがあるので、
+        # I フレームより前のフレームは後で参照されないので捨てる（D+DZ+RPS では今の ref より古いフレームを後で参照することがあるので、
         # P フレームでは捨てない）
         if frame.kind == "I":
             self.history.clear()

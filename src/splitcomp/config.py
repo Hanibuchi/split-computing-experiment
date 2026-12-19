@@ -189,18 +189,18 @@ class TemporalSchemeConfig:
     #: 系列数 n。P フレームが n フレーム前（GoP 内の位置 n 未満は GoP 先頭の I フレーム）を参照する。
     #: フレームが n 本の独立な系列に分かれ、ロスの伝搬がその系列に閉じる（例: D+DZ+S2）。1 で通常の DPCM。fd では使わない。
     streams: int = 1
-    #: RDC（Re-anchored Delta Coding。動画符号化の RPS: Reference Picture Selection を中間特徴の DPCM に応用したもの）。
+    #: D+DZ+RPS（動画符号化の RPS: Reference Picture Selection を中間特徴の DPCM に応用したもの）。
     #: クラウドが壊れたフレームの番号だけを NACK で返し、端末はクラウド側で壊れていないフレームを参照して符号化する
-    #: （例: RDC / RDC3）。fd では使わない。
+    #: （例: D+DZ+RPS / D+DZ+RPS3）。fd では使わない。
     rdc: bool = False
     #: SDC（Synchronized Delta Coding。動画符号化のエラートラッキングを中間特徴の DPCM に応用したもの）。クラウドは
     #: パケットが落ちたフレームについて落ちたパケットのビット列を返し、端末はクラウドの復号を再現して、クラウドが実際に持つ f̂ との
     #: 差分で P フレームを送る（例: SDC / SDC3）。dpcm だけで使え、rdc / restorer / arq / codec とは併用できない。
     sync: bool = False
-    #: RDC の NACK・SDC のロス報告が端末に届くまでのフレーム数 d（フレーム t の分は t + d を符号化する前に届く。1 以上）。
+    #: D+DZ+RPS の NACK・SDC のロス報告が端末に届くまでのフレーム数 d（フレーム t の分は t + d を符号化する前に届く。1 以上）。
     feedback_delay: int = 1
-    #: RDC でクラウドが NACK を返す条件（splitcomp.temporal.nack）。"any"（1 パケットでも落ちたら。元の RDC）/ "keep_i" /
-    #: "count" / "frame" / "chain" / "estimate" / "excess" / "damage" / "quantile" / "rdo"（例: RDC+KI / RDC+C5 / RDC+Q50 / RDC+RDO）。
+    #: D+DZ+RPS でクラウドが NACK を返す条件（splitcomp.temporal.nack）。"any"（1 パケットでも落ちたら。元の D+DZ+RPS）/ "keep_i" /
+    #: "count" / "frame" / "chain" / "estimate" / "excess" / "damage" / "quantile" / "rdo"（例: D+DZ+RPS+KI / D+DZ+RPS+C5 / D+DZ+RPS+Q50 / D+DZ+RPS+RDO）。
     #: rdc: true のときだけ使う。
     nack: str = "any"
     #: NACK ポリシーのしきい値（意味はポリシーごと。None ならポリシーの既定値）。
@@ -210,8 +210,8 @@ class TemporalSchemeConfig:
     nack_window: int | str | None = "default"
     #: nack: rdo の校正値の JSON（scripts/nack_calibrate.py の出力。モデル（分割点）× ビット数ごとの値）。rdo でだけ使う。
     nack_calibration: str | None = None
-    #: RDC で参照できる無事なフレームが無いときの端末の振る舞い。"intra"（I フレームにする。元の RDC）/ "ref"（壊れていても
-    #: 通常の参照先を参照する。例: RDC+NI）。
+    #: D+DZ+RPS で参照できる無事なフレームが無いときの端末の振る舞い。"intra"（I フレームにする。元の D+DZ+RPS）/ "ref"（壊れていても
+    #: 通常の参照先を参照する。例: D+DZ+RPS+NI）。
     rdc_fallback: str = "intra"
     #: FEC（パケット単位の消失訂正, Reed-Solomon 相当）のパリティの比率 r。各フレームのデータ k パケットに
     #: パリティ m = ceil(r·k) パケットを付け、落ちた数が m 以下ならフレーム全体を復元する（例: D+DZ+FEC10）。0 で FEC なし。
@@ -243,8 +243,10 @@ class TemporalSchemeConfig:
     p_step_scale: float = 1.0
 
 
-# 旧名の互換: RDC は以前「D+DZ+RPS」（設定 rps: true、結果の rps 列）と呼んでいた。さらに古い版では頭文字を取り違えて
-# 「D+DZ+PRS」（prs: true、prs 列）と書いていた。その頃の設定・結果・チェックポイントも読めるように、新しい名前に読み替える。
+# 旧名の互換: D+DZ+RPS は 2026-12-11〜19 の間「RDC」（Re-anchored Delta Coding。RDC / RDC3 / RDC+F5 など）と呼んでいた。
+# さらに古い版では頭文字を取り違えて「D+DZ+PRS」と書いていた。設定のキー（rps: true / prs: true）と結果の列（rps / prs）は、
+# 今の rdc に読み替える（キーと列の名前 rdc は RDC と呼んでいた頃のまま）。その頃の設定・結果・チェックポイントも読めるようにする。
+_LEGACY_RDC_PREFIX = re.compile(r"^RDC(\d*)(?=$|\+)")
 _LEGACY_RDC_TOKEN = re.compile(r"\+(?:RPS|PRS)(\d*)(?![A-Za-z0-9])")
 _LEGACY_RDC_KEYS = ("rps", "prs")
 
@@ -265,27 +267,31 @@ def upgrade_legacy_loss_name(name: str) -> str:
 
 
 def upgrade_legacy_rdc_name(name: str) -> str:
-    """旧名の方式名を RDC の名前に読み替える。それ以外はそのまま返す。
+    """旧名の方式名を D+DZ+RPS の名前に読み替える。それ以外（今の名前も）はそのまま返す。
 
-    "+RPS" / "+PRS"（後ろに数字があってもよい）を取り除き、先頭の "D+DZ" を "RDC<数字>" にする:
-    "D+DZ+RPS" → "RDC"、"D+DZ+PRS3" → "RDC3"、"D+DZ+QI+RPS" → "RDC+QI"、"D+DZ+RPS+FEC" → "RDC+FEC"。
+    - "RDC" で始まる名前（RDC と呼んでいた頃）: "RDC" → "D+DZ+RPS"、"RDC3" → "D+DZ+RPS3"、"RDC+F5" → "D+DZ+RPS+F5"
+    - "+RPS" / "+PRS"（後ろに数字があってもよい）を含む名前: その部分を取り除き、先頭の "D+DZ" の直後に "+RPS<数字>" を置く:
+      "D+DZ+PRS3" → "D+DZ+RPS3"、"D+DZ+QI+RPS" → "D+DZ+RPS+QI"（"D+DZ+RPS" や "D+DZ+RPS+FEC" はそのまま）
     """
     if not isinstance(name, str):
         return name
+    m = _LEGACY_RDC_PREFIX.match(name)
+    if m:
+        return "D+DZ+RPS" + m.group(1) + name[m.end() :]
     m = _LEGACY_RDC_TOKEN.search(name)
     if not m:
         return name
     rest = name[: m.start()] + name[m.end() :]
     if rest.startswith("D+DZ"):
-        return "RDC" + m.group(1) + rest[len("D+DZ") :]
-    return rest + "+RDC" + m.group(1)  # D+DZ で始まらない名前（想定外）は末尾に付け直す
+        return "D+DZ+RPS" + m.group(1) + rest[len("D+DZ") :]
+    return rest + "+RPS" + m.group(1)  # D+DZ で始まらない名前（想定外）は末尾に付け直す
 
 
 def upgrade_legacy_rdc_row(row: dict) -> dict:
     """旧版の結果の 1 行（results / gop_curve）を新しい名前に読み替えた dict を返す（列の順は保つ）。
 
     - 列 "rps" / "prs" → "rdc"
-    - scheme 列の旧名 → RDC の名前（rps 列が無い gop_curve の行も、方式名だけ読み替える）
+    - scheme 列の旧名 → D+DZ+RPS の名前（rps 列が無い gop_curve の行も、方式名だけ読み替える）
     """
     out = {}
     for k, v in row.items():
@@ -300,7 +306,7 @@ def upgrade_legacy_rdc_row(row: dict) -> dict:
 
 
 def _upgrade_legacy_scheme(data: dict) -> dict:
-    """旧名の方式の設定（rps: true / prs: true）を新しい名前（rdc: true、方式名も RDC の名前）に読み替える。
+    """旧名の方式の設定（rps: true / prs: true）を新しい名前（rdc: true、方式名も D+DZ+RPS の名前）に読み替える。
 
     方式名はキーの有無によらず読み替える（結果の行やチェックポイントのキーの読み替えと必ずそろえるため）。
     """
@@ -566,7 +572,7 @@ def from_dict(cls: type[T], data: dict) -> T:
     if not isinstance(data, dict):
         raise TypeError(f"{cls.__name__} には dict が必要ですが {type(data).__name__} が渡されました")
     if cls is TemporalSchemeConfig:
-        data = _upgrade_legacy_scheme(data)  # 旧名 rps / prs の設定（以前の実行フォルダの config.yaml など）も読めるようにする
+        data = _upgrade_legacy_scheme(data)  # 旧名（RDC 系・D+DZ+PRS の方式名、rps / prs のキー）の設定（以前の実行フォルダの config.yaml など）も読めるようにする
     hints = typing.get_type_hints(cls)
     names = {f.name for f in dataclasses.fields(cls)}
     unknown = set(data) - names

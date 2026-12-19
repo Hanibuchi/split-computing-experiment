@@ -17,8 +17,8 @@
     burst_length.png                    Gilbert のバースト長が 2 つ以上あるとき: 横軸 = バースト長（左端は Bernoulli）の BD 値
     summary.md                          ロスなしの表、損失の系列ごとの表、DPCM が FD を下回る損失率、BD-rate / BD-agreement の表、
                                         バースト長ごとの BD-rate / BD-agreement の表
-    rdc_policies.md / rdc_policies.png  フィードバックを使う方式（RDC 系・SDC）が 2 つ以上あるとき: NACK ポリシーや SDC の比較（BD の総合表・
-                                        RDC 基準の表・--bits での詳細）と、D+DZ・フィードバック方式だけの rate–agreement 図
+    rdc_policies.md / rdc_policies.png  フィードバックを使う方式（D+DZ+RPS 系・SDC）が 2 つ以上あるとき: NACK ポリシーや SDC の比較（BD の総合表・
+                                        D+DZ+RPS 基準の表・--bits での詳細）と、D+DZ・フィードバック方式だけの rate–agreement 図
 
 図と表は「条件」（モデルと分割点の組）ごとに分ける。論文の 12 条件は略称（Eff-S4, RN-L2, VGG-16, MN-S14 など）で表し、
 論文 Table 3 の順に並べる（表の model 列も、この略称になる）。
@@ -47,10 +47,10 @@ from splitcomp.config import upgrade_legacy_loss_name, upgrade_legacy_rdc_name  
 from splitcomp.temporal.paper_values import KEYS, LABEL  # noqa: E402
 
 # 方式の表示順と色・マーカー（すべての図で共通）。結果に無い方式は main で除く
-SCHEMES = ["F+Sym", "D+Sym", "D+DZ", "D+DZ+QA", "D+DZ+R", "D+DZ+S2", "D+DZ+S5", "SDC", "SDC3", "RDC", "RDC3",
-           "RDC+KI", "RDC+NI", "RDC+N1", "RDC+N3", "RDC+F2", "RDC+F5", "RDC+F10", "RDC+F20",
-           "RDC+F5+NI", "RDC+F10+NI", "RDC+C5", "RDC+C10", "RDC+E", "RDC+EB", "RDC+M1",
-           "RDC+Q30", "RDC+Q50", "RDC+Q70", "RDC+RDO", "RDC+RDO50", "RDC+RDO200", "RDC+RDO-D",
+SCHEMES = ["F+Sym", "D+Sym", "D+DZ", "D+DZ+QA", "D+DZ+R", "D+DZ+S2", "D+DZ+S5", "SDC", "SDC3", "D+DZ+RPS", "D+DZ+RPS3",
+           "D+DZ+RPS+KI", "D+DZ+RPS+NI", "D+DZ+RPS+N1", "D+DZ+RPS+N3", "D+DZ+RPS+F2", "D+DZ+RPS+F5", "D+DZ+RPS+F10", "D+DZ+RPS+F20",
+           "D+DZ+RPS+F5+NI", "D+DZ+RPS+F10+NI", "D+DZ+RPS+C5", "D+DZ+RPS+C10", "D+DZ+RPS+E", "D+DZ+RPS+EB", "D+DZ+RPS+M1",
+           "D+DZ+RPS+Q30", "D+DZ+RPS+Q50", "D+DZ+RPS+Q70", "D+DZ+RPS+RDO", "D+DZ+RPS+RDO50", "D+DZ+RPS+RDO200", "D+DZ+RPS+RDO-D",
            "D+DZ+FEC10", "D+DZ+FEC25",
            "D+DZ+G10", "D+DZ+G5", "D+DZ+ARQ1", "D+DZ+ARQ", "H264", "D+DZ+Cmax", "D+DZ+QI", "D+DZ+QI0.5", "D+DZ+QI2"]
 SCHEME_STYLE = {
@@ -61,33 +61,33 @@ SCHEME_STYLE = {
     "D+DZ+R": {"color": "#c2185b", "marker": "s"},
     "D+DZ+S2": {"color": "#7b4fd6", "marker": "v"},  # 多系列 DPCM（2 系列）
     "D+DZ+S5": {"color": "#6d4c41", "marker": "P"},  # 多系列 DPCM（5 系列）
-    "RDC": {"color": "#00897b", "marker": "X"},  # RDC（NACK が 1 フレーム後に届く）
-    "RDC3": {"color": "#5c6bc0", "marker": "*"},  # RDC（NACK が 3 フレーム後に届く）
-    # RDC の NACK ポリシー（configs/packet_loss_ucf101_nack.yaml）。似た考え方の手法は同じ色で、しきい値の違いは線種で分ける
-    "RDC+KI": {"color": "#d81b60", "marker": "o"},  # I フレームは必ず許容
-    "RDC+NI": {"color": "#8e24aa", "marker": "s"},  # 参照先が無いとき I にしない
-    "RDC+N1": {"color": "#1e88e5", "marker": "v"},  # 落ちたパケット数 > 1
-    "RDC+N3": {"color": "#1e88e5", "marker": "^", "linestyle": "--"},  # 同 > 3
-    "RDC+F2": {"color": "#43a047", "marker": "<"},  # フレームの欠損率 > 2%
-    "RDC+F5": {"color": "#43a047", "marker": ">", "linestyle": "--"},  # 同 > 5%
-    "RDC+F10": {"color": "#43a047", "marker": "s", "linestyle": "-."},  # 同 > 10%
-    "RDC+F20": {"color": "#43a047", "marker": "o", "linestyle": ":"},  # 同 > 20%
-    "RDC+F5+NI": {"color": "#9e9d24", "marker": ">", "linestyle": "--"},  # F5 に NI（参照先が無いとき I にしない）を組み合わせる
-    "RDC+F10+NI": {"color": "#9e9d24", "marker": "s", "linestyle": "-."},  # F10 に NI を組み合わせる
-    "RDC+C5": {"color": "#fb8c00", "marker": "D"},  # 連鎖の累積欠損率 > 5%
-    "RDC+C10": {"color": "#fb8c00", "marker": "d", "linestyle": "--"},  # 同 > 10%
-    "RDC+E": {"color": "#6d4c41", "marker": "P"},  # 推定した損失率で NACK するか決める
-    "RDC+EB": {"color": "#6d4c41", "marker": "X", "linestyle": "--"},  # 推定より多く落ちたら NACK
-    "RDC+M1": {"color": "#00acc1", "marker": "h"},  # 推定した誤差の累積 > 1%
+    "D+DZ+RPS": {"color": "#00897b", "marker": "X"},  # D+DZ+RPS（NACK が 1 フレーム後に届く）
+    "D+DZ+RPS3": {"color": "#5c6bc0", "marker": "*"},  # D+DZ+RPS（NACK が 3 フレーム後に届く）
+    # D+DZ+RPS の NACK ポリシー（configs/packet_loss_ucf101_nack.yaml）。似た考え方の手法は同じ色で、しきい値の違いは線種で分ける
+    "D+DZ+RPS+KI": {"color": "#d81b60", "marker": "o"},  # I フレームは必ず許容
+    "D+DZ+RPS+NI": {"color": "#8e24aa", "marker": "s"},  # 参照先が無いとき I にしない
+    "D+DZ+RPS+N1": {"color": "#1e88e5", "marker": "v"},  # 落ちたパケット数 > 1
+    "D+DZ+RPS+N3": {"color": "#1e88e5", "marker": "^", "linestyle": "--"},  # 同 > 3
+    "D+DZ+RPS+F2": {"color": "#43a047", "marker": "<"},  # フレームの欠損率 > 2%
+    "D+DZ+RPS+F5": {"color": "#43a047", "marker": ">", "linestyle": "--"},  # 同 > 5%
+    "D+DZ+RPS+F10": {"color": "#43a047", "marker": "s", "linestyle": "-."},  # 同 > 10%
+    "D+DZ+RPS+F20": {"color": "#43a047", "marker": "o", "linestyle": ":"},  # 同 > 20%
+    "D+DZ+RPS+F5+NI": {"color": "#9e9d24", "marker": ">", "linestyle": "--"},  # F5 に NI（参照先が無いとき I にしない）を組み合わせる
+    "D+DZ+RPS+F10+NI": {"color": "#9e9d24", "marker": "s", "linestyle": "-."},  # F10 に NI を組み合わせる
+    "D+DZ+RPS+C5": {"color": "#fb8c00", "marker": "D"},  # 連鎖の累積欠損率 > 5%
+    "D+DZ+RPS+C10": {"color": "#fb8c00", "marker": "d", "linestyle": "--"},  # 同 > 10%
+    "D+DZ+RPS+E": {"color": "#6d4c41", "marker": "P"},  # 推定した損失率で NACK するか決める
+    "D+DZ+RPS+EB": {"color": "#6d4c41", "marker": "X", "linestyle": "--"},  # 推定より多く落ちたら NACK
+    "D+DZ+RPS+M1": {"color": "#00acc1", "marker": "h"},  # 推定した誤差の累積 > 1%
     # quantile（ロス率に追従するしきい値。落ちた数 > Bin(k, p̂) の q 分位点）
-    "RDC+Q30": {"color": "#3949ab", "marker": "<", "linestyle": ":"},
-    "RDC+Q50": {"color": "#3949ab", "marker": "o"},
-    "RDC+Q70": {"color": "#3949ab", "marker": ">", "linestyle": "--"},
+    "D+DZ+RPS+Q30": {"color": "#3949ab", "marker": "<", "linestyle": ":"},
+    "D+DZ+RPS+Q50": {"color": "#3949ab", "marker": "o"},
+    "D+DZ+RPS+Q70": {"color": "#3949ab", "marker": ">", "linestyle": "--"},
     # rdo（精度の得と送信量の損を BD-rate の交換レート μ で比べる。50 / 200 は μ の倍率 0.5 / 2）
-    "RDC+RDO": {"color": "#f4511e", "marker": "*"},
-    "RDC+RDO50": {"color": "#f4511e", "marker": "<", "linestyle": ":"},
-    "RDC+RDO200": {"color": "#f4511e", "marker": ">", "linestyle": "--"},
-    "RDC+RDO-D": {"color": "#bf360c", "marker": "D", "linestyle": "-."},  # rdo_d（校正なし。特徴の誤差で比べる）
+    "D+DZ+RPS+RDO": {"color": "#f4511e", "marker": "*"},
+    "D+DZ+RPS+RDO50": {"color": "#f4511e", "marker": "<", "linestyle": ":"},
+    "D+DZ+RPS+RDO200": {"color": "#f4511e", "marker": ">", "linestyle": "--"},
+    "D+DZ+RPS+RDO-D": {"color": "#bf360c", "marker": "D", "linestyle": "-."},  # rdo_d（校正なし。特徴の誤差で比べる）
     # SDC（ロス報告でクラウドの f̂ に合わせる差分符号化）
     "SDC": {"color": "#b71c1c", "marker": "P"},  # 卒論の提案手法（ほかと重ならない濃い赤）
     "SDC3": {"color": "#b71c1c", "marker": "*", "linestyle": "--"},
@@ -136,7 +136,7 @@ def load(run_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame | None]:
     df = pd.read_csv(run_dir / "results.csv")
     # 以前の損失モデル名 gilbert_elliott（中身は単純 Gilbert モデルで同じ）の結果は gilbert に読み替える
     df = upgrade_legacy_loss_columns(df)
-    # 旧名（rps / prs 列・D+DZ+RPS / D+DZ+PRS など）の結果は RDC の名前に読み替える
+    # 旧名（RDC / RDC3 / RDC+F5 などや D+DZ+PRS、rps / prs 列）の結果は D+DZ+RPS の名前に読み替える
     if "rdc" not in df:
         old = next((k for k in ("rps", "prs") if k in df), None)  # 両方あっても rdc 列は 1 本だけにする
         if old:
@@ -609,7 +609,7 @@ def bd_agreement(rate1, acc1, rate2, acc2) -> float:
 def agreement_side(rate1, acc1, rate2, acc2) -> str:
     """BD-rate の補間に使う点（_efficient の後）で、曲線 2 の一致率の範囲が曲線 1（基準）と重ならないときの向き。
 
-    "above": 曲線 2 の最低の一致率が基準の最高以上（例: 損失ありで、RDC の 2 bit が D+DZ の 8 bit より良い）。
+    "above": 曲線 2 の最低の一致率が基準の最高以上（例: 損失ありで、D+DZ+RPS の 2 bit が D+DZ の 8 bit より良い）。
     "below": その逆。重なる（または点が足りない）ときは ""。
     損失ありの BD-rate が空欄になるのはほとんどこの場合で、空欄を除いて平均すると大勝ち・大負けの条件を捨てて偏るので、件数を別に数える。
     """
@@ -741,7 +741,7 @@ def write_summary(df: pd.DataFrame, diff: pd.DataFrame, run_dir: Path, path: Pat
     print(f"  {path}")
 
 
-# ---------------------------------------------------------------- RDC の NACK ポリシーの比較
+# ---------------------------------------------------------------- D+DZ+RPS の NACK ポリシーの比較
 
 #: rdc_policies.png に並べる代表の損失条件（結果にあるものだけ）
 RDC_LOSSES = ["no_loss", "bernoulli(p=0.01)", "bernoulli(p=0.02)", "bernoulli(p=0.05)", "bernoulli(p=0.1)",
@@ -749,7 +749,7 @@ RDC_LOSSES = ["no_loss", "bernoulli(p=0.01)", "bernoulli(p=0.02)", "bernoulli(p=
 
 
 def rdc_schemes(df: pd.DataFrame) -> list[str]:
-    """クラウドからのフィードバックを使う方式（rdc 列か sync 列が真。RDC 系と SDC）の名前。SCHEMES の順。"""
+    """クラウドからのフィードバックを使う方式（rdc 列か sync 列が真。D+DZ+RPS 系と SDC）の名前。SCHEMES の順。"""
     names: set[str] = set()
     for col in ("rdc", "sync"):
         if col in df:
@@ -803,26 +803,26 @@ def detail_table(df: pd.DataFrame, cols: list[str], losses: list[str], value: st
 
 
 def write_rdc_policies(df: pd.DataFrame, path: Path, bits: int) -> bool:
-    """フィードバックを使う方式（RDC の NACK ポリシー・SDC）を比べる要約（rdc_policies.md）。2 つ以上無ければ何もせず False を返す。"""
+    """フィードバックを使う方式（D+DZ+RPS の NACK ポリシー・SDC）を比べる要約（rdc_policies.md）。2 つ以上無ければ何もせず False を返す。"""
     rdcs = rdc_schemes(df)
     if len(rdcs) < 2:
         return False
     losses = loss_order(df)
-    parts = ["# フィードバックを使う方式の比較（RDC の NACK ポリシー・SDC など）", "",
-             f"方式: {', '.join(rdcs)}（rdc: true か sync: true の方式すべて。feedback_delay の違う RDC3 / SDC3 なども入る）。"
+    parts = ["# フィードバックを使う方式の比較（D+DZ+RPS の NACK ポリシー・SDC など）", "",
+             f"方式: {', '.join(rdcs)}（rdc: true か sync: true の方式すべて。feedback_delay の違う D+DZ+RPS3 / SDC3 なども入る）。"
              "NACK ポリシーの定義は `src/splitcomp/temporal/nack.py`、"
-             "設定は `configs/packet_loss_ucf101_nack.yaml`（RDC 系）・`configs/packet_loss_ucf101_sdc.yaml`（SDC）を参照。", "",
+             "設定は `configs/packet_loss_ucf101_nack.yaml`（D+DZ+RPS 系）・`configs/packet_loss_ucf101_sdc.yaml`（SDC）を参照。", "",
              "BD 値は条件（モデルと分割点）ごとに求めて平均したもの。括弧は（計算できた条件の数/条件の数）。"
              "各行で最も良い値を太字にする（BD-rate は小さいほど、BD-agreement は大きいほど良い）。"
              "BD-rate は計算できた条件が少ない行（損失率が高いとき）では偏るので、件数も見ること。", ""]
-    for anchor in ["D+DZ", "RDC"]:
+    for anchor in ["D+DZ", "D+DZ+RPS"]:
         if anchor not in set(df.scheme):
             continue
         cols = [s for s in ["D+DZ", *rdcs] if s != anchor]
         bd = bd_table(df, anchor)
         if bd.empty:
             continue
-        what = "NACK なしの DPCM" if anchor == "D+DZ" else "元の RDC（1 パケットでも落ちたら NACK）"
+        what = "NACK なしの DPCM" if anchor == "D+DZ" else "元の D+DZ+RPS（1 パケットでも落ちたら NACK）"
         parts += [f"## {anchor}（{what}）を基準にした BD-rate [%]（負 = 少ない送信量で同じ一致率）", "",
                   bd_overview(bd, cols, losses, "bd_rate"), "",
                   f"## {anchor} を基準にした BD-agreement [pt]（正 = 同じ送信量で一致率が高い）", "",
@@ -836,7 +836,7 @@ def write_rdc_policies(df: pd.DataFrame, path: Path, bits: int) -> bool:
             ("送信量 [KB/frame]", "rate_kb_per_frame", 1.0, cols, 1),
             ("P フレームの代わりに I フレームを送った割合（forced_intra_per_frame）", "forced_intra_per_frame", 1.0, rdcs, 3),
             ("NACK・ロス報告の数 / フレーム", "nacks_per_frame", 1.0, rdcs, 3),
-            ("フィードバックのバイト数 / フレーム（RDC の NACK は 1 つ 4 バイト、SDC のロス報告はヘッダ 6 バイト + パケット数ビット）",
+            ("フィードバックのバイト数 / フレーム（D+DZ+RPS の NACK は 1 つ 4 バイト、SDC のロス報告はヘッダ 6 バイト + パケット数ビット）",
              "feedback_bytes_per_frame", 1.0, rdcs, 1),
         ]:
             if value not in sub:
@@ -848,7 +848,7 @@ def write_rdc_policies(df: pd.DataFrame, path: Path, bits: int) -> bool:
 
 
 def plot_rdc_policies(df: pd.DataFrame, out_dir: Path) -> None:
-    """D+DZ・RDC・NACK ポリシーだけの rate–agreement 図（行 = 代表の損失条件、列 = 条件）。"""
+    """D+DZ・D+DZ+RPS・NACK ポリシーだけの rate–agreement 図（行 = 代表の損失条件、列 = 条件）。"""
     rdcs = rdc_schemes(df)
     if len(rdcs) < 2:
         return
@@ -876,7 +876,7 @@ def plot_rdc_policies(df: pd.DataFrame, out_dir: Path) -> None:
     handles = [plt.Line2D([], [], **SCHEME_STYLE.get(s, {}), label=s) for s in shown]
     fig.tight_layout()
     fig.legend(handles=handles, loc="lower center", ncol=min(len(shown), 7), bbox_to_anchor=(0.5, 1.0))
-    fig.suptitle("Feedback-based schemes (RDC / SDC): rate vs. agreement (points: bits; upper left is better)",
+    fig.suptitle("Feedback-based schemes (D+DZ+RPS / SDC): rate vs. agreement (points: bits; upper left is better)",
                  y=1.0 + 0.045 * (1 + (len(shown) - 1) // 7) + 0.02, va="bottom")
     save(fig, out_dir / "rdc_policies.png")
 
@@ -1189,7 +1189,7 @@ def main() -> None:
     else:
         print(f"  {ANCHOR} の結果が無いので、BD-rate / BD-agreement は出しません")
     write_summary(df, diff, args.run_dir, out_dir / "summary.md", bd)
-    # RDC の方式が 2 つ以上ある（NACK ポリシーの比較など）ときは、それらだけを比べる表と図
+    # D+DZ+RPS の方式が 2 つ以上ある（NACK ポリシーの比較など）ときは、それらだけを比べる表と図
     if write_rdc_policies(df, out_dir / "rdc_policies.md", args.bits):
         plot_rdc_policies(df, out_dir)
 

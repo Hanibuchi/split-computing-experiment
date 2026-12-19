@@ -146,12 +146,12 @@ Video Streams"（IEEE Access 2026）の方式を、パケットロスのある�
   - 論文の F+Sym / D+Sym / D+DZ（D+DZ が BD 値の基準）
   - 提案手法の SDC（エラートラッキング型。[下の SDC の節](#sdcsynchronized-delta-coding-ロス報告でクラウドの状態に合わせる差分符号化)）と、
     ロス報告が 3 フレーム後に届く SDC3（フィードバック遅延の影響を見る）
-  - 比較手法の RDC（参照フレーム選択（RPS）型）と、NACK が 3 フレーム後に届く RDC3。
+  - 比較手法の D+DZ+RPS（参照フレーム選択（RPS）型）と、NACK が 3 フレーム後に届く D+DZ+RPS3。
     フィードバックを使う 2 つの定番の考え方（RPS 型とエラートラッキング型）を比べるために残す
   - FEC（D+DZ+FEC10 / FEC25）
   - GoP 短縮（D+DZ+G10 / G5）
 
-  RDC / RDC3 の NACK を返す条件は `nack` の既定値で決まります。NACK ポリシーの比較で一番良かったものを既定にすれば、
+  D+DZ+RPS / D+DZ+RPS3 の NACK を返す条件は `nack` の既定値で決まります。NACK ポリシーの比較で一番良かったものを既定にすれば、
   この設定のままそれになります。
 - **入れない方式**:
   - ARQ: 再送を待てるなら TCP で送ればよく、遅延を扱わないこの実験では比較として不適切
@@ -164,9 +164,9 @@ Video Streams"（IEEE Access 2026）の方式を、パケットロスのある�
   - 単純 Gilbert モデル（`name: gilbert`）: Good / Bad の 2 状態のマルコフ連鎖で、Good では落ちず、Bad では必ず落ちます。
     パラメータは平均ロス率 p と平均バースト長 L の 2 つです（各状態の中でも確率的に落ちる 4 パラメータの Gilbert-Elliott モデルの特別な場合）。
   - L を 1 つの値に決める根拠に頼らないよう、L を振って結論が L によらないかを見ます（感度分析）。
-- **実行時間**: 時間のほとんどはフィードバックを使う SDC・RDC が占めます。損失条件ごとに符号化し直し、ほかの方式は 1 回の符号化で済むためです。
-  SDC・SDC3・RDC・RDC3 の 4 方式 × 4 ビット数 × 12 条件 = 192 で、これまでのメイン実験（RDC・RDC3 だけの 96）の 2 倍以上です。
-  SDC は一度ロスの報告を受けるとクリップの終わりまでフィードバックなしの符号化を使い回せず、報告のたびにクラウドの復号を再現するので、1 本あたりは RDC より重くなりえます。
+- **実行時間**: 時間のほとんどはフィードバックを使う SDC・D+DZ+RPS が占めます。損失条件ごとに符号化し直し、ほかの方式は 1 回の符号化で済むためです。
+  SDC・SDC3・D+DZ+RPS・D+DZ+RPS3 の 4 方式 × 4 ビット数 × 12 条件 = 192 で、これまでのメイン実験（D+DZ+RPS・D+DZ+RPS3 だけの 96）の 2 倍以上です。
+  SDC は一度ロスの報告を受けるとクリップの終わりまでフィードバックなしの符号化を使い回せず、報告のたびにクラウドの復号を再現するので、1 本あたりは D+DZ+RPS より重くなりえます。
 - **結果の見方**: `packet_loss_plot.py` は、Gilbert を L ごとに別の系列として扱います。
   - 表: `summary.md` の BD の表と一致率の表は L ごとに分かれます。
   - 一致率の図: `agreement_vs_loss_gilbert_L4.png` のように L ごとに 1 枚です。
@@ -190,9 +190,9 @@ CONFIG=configs/packet_loss_ucf101_thesis.yaml sbatch --array=0-11 scripts/slurm/
   - ロス率はどちらも p = 0.01, 0.05, 0.1（と基準の p = 0）。フレーム単位のロス（`frame`）は実装はあるが、メイン実験では使わない
   - NACK ポリシーの比較などの小さな実験（`packet_loss_ucf101_nack*.yaml` / `_sdc.yaml` / `_quick.yaml`）は、計算時間を抑えるため条件を絞っている
 - **扱わない項目**: 帯域・遅延・deadline。パケットロス実験の結果（一致率・送信量）はこれらに依存しないので、設定にも出てこない。
-  RDC の NACK の遅れもフレーム数 `feedback_delay: d` だけで表す
-- 独自の方式として、多系列 DPCM（D+DZ+S2 / S5）、RDC（Re-anchored Delta Coding。RDC / RDC3）、SDC（Synchronized Delta Coding。SDC / SDC3。卒論の提案手法）、FEC（D+DZ+FEC10 / FEC25）を比べる。
-  SDC・RDC の比較手法として、よく知られたロス対策の GoP 短縮（D+DZ+G10 / G5）・ARQ（D+DZ+ARQ1 / ARQ。送信量で比べる）・
+  D+DZ+RPS の NACK の遅れもフレーム数 `feedback_delay: d` だけで表す
+- 独自の方式として、多系列 DPCM（D+DZ+S2 / S5）、D+DZ+RPS / D+DZ+RPS3（動画符号化の RPS: Reference Picture Selection を応用）、SDC（Synchronized Delta Coding。SDC / SDC3。卒論の提案手法）、FEC（D+DZ+FEC10 / FEC25）を比べる。
+  SDC・D+DZ+RPS の比較手法として、よく知られたロス対策の GoP 短縮（D+DZ+G10 / G5）・ARQ（D+DZ+ARQ1 / ARQ。送信量で比べる）・
   H.264 で中間特徴を送る方式（H264）も比べる（下の「フィードバック方式の比較手法」を参照）
   ロス補修 net（D+DZ+R）はメイン実験には入れていない（試すときは方式に足す。下の「ロス補修 net」を参照）
 - P フレームの量子化幅は既定の `p_step: intra`（I フレームの q に固定）。論文（式 (9)、Table 8）は P フレームごとに q を
@@ -208,7 +208,7 @@ CONFIG=configs/packet_loss_ucf101_thesis.yaml sbatch --array=0-11 scripts/slurm/
    - 本番の設定を `base:` で読み、モデルを resnet50 / vgg16 の 2 つ、損失を単純 Gilbert モデル（と基準の no_loss）だけに減らしたもの。
      方式・ビット数・クリップ数・シードは本番と同じ（方式を足すときは本番の設定に書けば、お試し側にも反映される）
    - 損失・シードの組は 37 → 16 通り。結果は `runs/packet_loss_ucf101_quick_<日時>/` に出るので本番と混ざらない
-   - `--scheme D+DZ --scheme RDC` のように方式も絞れる（`--target` と同じく複数回指定できる。本番の設定にも使える）
+   - `--scheme D+DZ --scheme D+DZ+RPS` のように方式も絞れる（`--target` と同じく複数回指定できる。本番の設定にも使える）
 4. 本番: `python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101.yaml`
    （時間がかかるので、ssh で動かすなら tmux の中で。Slurm クラスタでは下の「Slurm クラスタで動かす」を参照）
 
@@ -229,7 +229,7 @@ CONFIG=configs/packet_loss_ucf101_thesis.yaml sbatch --array=0-11 scripts/slurm/
     足りなければ `--workers` を減らす
   - tail が cuda / mps のとき、および `--workers 1` のときは、ワーカーを使わず 1 プロセスで順に処理する
   - 使ったワーカー数は起動時に表示され、`meta.json` の `workers` に残る
-- RDC で NACK を受けた後のフレームのパケット分割は、量子化インデックスが同じなら損失条件の間で使い回す
+- D+DZ+RPS で NACK を受けた後のフレームのパケット分割は、量子化インデックスが同じなら損失条件の間で使い回す
 - torch の CPU スレッド数は、ジョブに割り当てられたコア数（`os.sched_getaffinity`）を超えないように自動で調整する
   （torch の既定はマシン全体のコア数なので、割り当てが一部だけだとスレッドが多すぎて遅くなる）。
   使ったスレッド数は起動時に表示され、`meta.json` の `cpu_threads` に残る。手動で決めたいときは `OMP_NUM_THREADS=8 python ...`
@@ -463,7 +463,7 @@ python scripts/packet_loss_plot.py runs/packet_loss_ucf101_merged
 - 計算できない組は空欄（CSV では NaN）: 点が 2 個未満（ビット数が 1 つだけの実験や、BD-rate で頭打ちの点を除いた後）、
   BD-agreement で同じ送信量の点がある、または 2 曲線の範囲が重ならない
   （例: VGG-16 のロスなしでは F+Sym の一致率の最高値が D+DZ の最低値より低いので、BD-rate は出ず BD-agreement だけ出る）
-- RDC・ARQ はロスなしでは D+DZ と同じ送信になるので、ロスなしの行は 0 になる
+- D+DZ+RPS・ARQ はロスなしでは D+DZ と同じ送信になるので、ロスなしの行は 0 になる
 
 結果は `figures/summary.md` の「D+DZ を基準にした BD-rate / BD-agreement」の節（損失の系列ごとの表。Gilbert はバースト長ごと。末尾に、計算できた条件だけの単純平均の行と、その件数「計算できた数/条件数」の行）と、
 `figures/bd_vs_D+DZ.csv`（列: `model, loss, loss_model, loss_p, burst_len, loss_family, scheme, num_points, bd_rate, bd_agreement, side`）に出る。
@@ -478,7 +478,7 @@ python scripts/packet_loss_plot.py runs/packet_loss_ucf101_merged
 損失ありの主な指標は **BD-agreement**、BD-rate はロスなし（圧縮効率）だけに使う。
 
 - 損失ありの BD-rate は、D+DZ がロスの伝搬で一致率が頭打ちになり、ほかの方式の一致率の範囲と重ならない組が多い
-  （例: Gilbert p=0.1 で RDC の 2 bit の一致率が D+DZ の 8 bit より高い）。計算できた条件だけで平均すると、
+  （例: Gilbert p=0.1 で D+DZ+RPS の 2 bit の一致率が D+DZ の 8 bit より高い）。計算できた条件だけで平均すると、
   大きく勝った条件を捨てた偏った値になる。BD-agreement は送信量の範囲が重なればよいので、ほぼ全ての組で計算できる
 - BD-agreement の注意: 送信量（対数）が D+DZ と重なる区間だけで平均するので、比べる区間は方式によって違う
   （F+Sym は送信量が多く、D+DZ の範囲の高い側だけで比べる）
@@ -591,12 +591,12 @@ python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.ya
 - `gop_curve.csv` で GoP 内の位置ごとの劣化の様子（D+DZ のような後半ほどの悪化が緩やかになるか）
 - バースト（Gilbert）では連続するフレームが別の系列に入るので、1 系列あたりのロスが分散される効果がどれだけあるか
 
-### RDC / RDC3（Re-anchored Delta Coding）: 壊れたフレームの番号だけを返す参照フレーム選択
+### D+DZ+RPS / D+DZ+RPS3（RPS: Reference Picture Selection）: 壊れたフレームの番号だけを返す参照フレーム選択
 
 仕組みの詳しい解説（具体例・実測例・前提）は [rdc.md](rdc.md) を参照。
 
-RDC は動画符号化の RPS（Reference Picture Selection, NACK モード）を応用したもの。D+DZ は端末がロスを知らないので、ロスが次の I フレームまで伝搬します。
-RDC では、クラウドが **パケットが 1 つでも落ちたフレームの番号だけ** を NACK として端末に返します（届いたフレームには何も返さない）。
+D+DZ+RPS は動画符号化の RPS（Reference Picture Selection, NACK モード）を応用したもの。D+DZ は端末がロスを知らないので、ロスが次の I フレームまで伝搬します。
+D+DZ+RPS では、クラウドが **パケットが 1 つでも落ちたフレームの番号だけ** を NACK として端末に返します（届いたフレームには何も返さない）。
 これは既定の `nack: any` の場合で、少しのロスを許容する条件も選べます（下の「NACK を返す条件」を参照）。
 端末は NACK を受け取ったら、それ以降のフレームを **クラウド側で壊れていないフレーム** を参照して符号化するので、
 伝搬は NACK が届くまでの数フレームで止まります。返すのは壊れたフレームの番号（数バイト）だけなので、端末→クラウドの送信量は増えません。
@@ -616,16 +616,16 @@ RDC では、クラウドが **パケットが 1 つでも落ちたフレーム�
   それも無ければ（GoP 先頭の I フレームが壊れたとき）そのフレームを I フレームにする（送信量は実際の I フレーム分で数える）
 - 参照先 t − ref はパケットヘッダの「種類」u8 の残り 7 ビットに入れる想定なので、ヘッダは増えない
 - ロスがなければ D+DZ と全く同じ符号化・結果になる。多系列（`streams`）や restorer（`restorer`）とも組み合わせられる
-- 設定は方式の `rdc: true` と `feedback_delay: d`（`configs/packet_loss_ucf101.yaml` に RDC（d=1）/ RDC3（d=3）がある）。
+- 設定は方式の `rdc: true` と `feedback_delay: d`（`configs/packet_loss_ucf101.yaml` に D+DZ+RPS（d=1）/ D+DZ+RPS3（d=3）がある）。
   Python からは `TemporalEncoder(..., rdc=True)` を作り、NACK を `enc.nack(t)` で渡す（復号器は各フレームの `ref` を見るので変更不要）
-- 端末の符号化がロスに依存するので、RDC だけは損失条件ごとに符号化と復号を交互に行う（`rdc_clip`）。
+- 端末の符号化がロスに依存するので、D+DZ+RPS だけは損失条件ごとに符号化と復号を交互に行う（`rdc_clip`）。
   今の GoP で NACK を受ける前のフレームはフィードバックなしと同じ符号化なので、そのパケット分割を使い回す（結果は完全に一致する）。
   それでもロスの多い条件では D+DZ より時間がかかる
 - 結果の列: `rdc`, `feedback_delay`, `nacks_per_frame`（1 フレームあたりの NACK 数 = フィードバックの量。1 つ = フレーム番号 u32）,
   `forced_intra_per_frame`（参照できる無事なフレームが無く I フレームにした回数）
 
 ```bash
-python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.yaml --scheme D+DZ --scheme RDC --scheme RDC3
+python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.yaml --scheme D+DZ --scheme D+DZ+RPS --scheme D+DZ+RPS3
 ```
 
 確認ポイント:
@@ -634,9 +634,9 @@ python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.ya
 - 送信量: 参照が古くなると差分が大きくなるので、ロスありでは `bytes_per_frame` が D+DZ より少し増えうる。強制 I フレームの分も含まれる
 - `gop_curve.csv` で、ロス後の劣化が d フレームで回復しているか
 
-#### NACK を返す条件（NACK ポリシー。RDC+KI / RDC+C5 など）
+#### NACK を返す条件（NACK ポリシー。D+DZ+RPS+KI / D+DZ+RPS+C5 など）
 
-元の RDC は「パケットが 1 つでも落ちたフレーム」を NACK します。1 フレームのパケット数が多い分割点では、これが裏目に出ます。
+元の D+DZ+RPS は「パケットが 1 つでも落ちたフレーム」を NACK します。1 フレームのパケット数が多い分割点では、これが裏目に出ます。
 たとえば RN-L1 は P フレームで約 60、I フレームで約 160 パケットあり、p=0.05 ではほぼ全フレームが NACK されます。
 GoP 先頭の I フレームまで壊れて参照できるフレームが無くなり、97% のフレームを I フレームで送り直していました（送信量 2.8 倍）。
 そこで、少しのロスは許容する（NACK しない）条件を方式の `nack` で選べるようにしています（`src/splitcomp/temporal/nack.py`）。
@@ -644,79 +644,79 @@ NACK しなかったロスは concealment（hold）で補ったまま、端末�
 
 | 名前 | 設定 | NACK する条件 |
 |---|---|---|
-| RDC | `nack: any`（既定） | 1 パケットでも落ちたら（元の RDC） |
-| RDC+KI | `nack: keep_i` | I フレームは必ず許容し、P フレームは 1 パケットでも落ちたら。I フレームが常に参照先に残る |
-| RDC+NI | `rdc_fallback: ref` | NACK は any のまま。参照できる無事なフレームが無いとき、I フレームにせず通常の参照先（直前）を参照する（端末側の別解） |
-| RDC+N1 / N3 | `nack: count`, `nack_threshold: 1 / 3` | 落ちたパケット数がしきい値を超えたら |
-| RDC+F2 / F5 / F10 / F20 | `nack: frame`, `nack_threshold: 0.02 / 0.05 / 0.1 / 0.2` | そのフレームで落ちた要素の割合がしきい値を超えたら（許容するパケット数がパケット数に比例する） |
-| RDC+F5+NI / F10+NI | `nack: frame`（0.05 / 0.1）＋ `rdc_fallback: ref` | F5 / F10 に、参照できる無事なフレームが無いとき I フレームにしない NI を組み合わせる |
-| RDC+C5 / C10 | `nack: chain`, `nack_threshold: 0.05 / 0.1` | 参照の連鎖に沿って足した欠損率 D(t) = D(参照先) + 欠損率(t) がしきい値を超えたら。許容したずれの積み重なりを抑える |
-| RDC+E | `nack: estimate`, `nack_threshold: 0.5`, `nack_window: 3` | 最初の 3 フレームでパケット損失率 p̂ を推定（その間は keep_i と同じ）。以降は、無傷で届く確率 (1 − p̂)^k が 0.5 未満なら許容（NACK しても無傷のフレームはほとんど得られない）、0.5 以上なら 1 パケットでも落ちたら |
-| RDC+EB | `nack: excess`, `nack_threshold: 2`, `nack_window: 3` | 同じく p̂ を推定し、落ちたパケット数が k·p̂ + 2·√(k·p̂(1 − p̂)) を超えたら（バーストなど想定より多いロスだけ） |
-| RDC+M1 | `nack: damage`, `nack_threshold: 0.01` | 届いた値から推定した特徴の相対誤差を参照の連鎖に沿って足し、1% を超えたら（欠けた量ではなく影響で判断） |
-| RDC+Q30 / Q50 / Q70 | `nack: quantile`, `nack_threshold: 0.3 / 0.5 / 0.7` | それまでの全パケットから損失率 p̂ を推定し続け、落ちたパケット数が二項分布 Bin(k, p̂) の q 分位点を超えたら（しきい値がロス率に追従する） |
-| RDC+RDO（RDO50 / RDO200） | `nack: rdo`, `nack_calibration: runs/nack_calibration`（`nack_threshold: 0.5 / 2`） | NACK したときの精度の得が送信量の損を上回ったら。両者を BD-rate の交換レート μ で比べる（RD 最適化。下の「RDC+RDO」） |
-| RDC+RDO-D | `nack: rdo_d` | RDC+RDO の校正なし版。得を特徴の誤差で測り、交換レートもその場で求める（下の「RDC+RDO-D」） |
+| D+DZ+RPS | `nack: any`（既定） | 1 パケットでも落ちたら（元の D+DZ+RPS） |
+| D+DZ+RPS+KI | `nack: keep_i` | I フレームは必ず許容し、P フレームは 1 パケットでも落ちたら。I フレームが常に参照先に残る |
+| D+DZ+RPS+NI | `rdc_fallback: ref` | NACK は any のまま。参照できる無事なフレームが無いとき、I フレームにせず通常の参照先（直前）を参照する（端末側の別解） |
+| D+DZ+RPS+N1 / N3 | `nack: count`, `nack_threshold: 1 / 3` | 落ちたパケット数がしきい値を超えたら |
+| D+DZ+RPS+F2 / F5 / F10 / F20 | `nack: frame`, `nack_threshold: 0.02 / 0.05 / 0.1 / 0.2` | そのフレームで落ちた要素の割合がしきい値を超えたら（許容するパケット数がパケット数に比例する） |
+| D+DZ+RPS+F5+NI / F10+NI | `nack: frame`（0.05 / 0.1）＋ `rdc_fallback: ref` | F5 / F10 に、参照できる無事なフレームが無いとき I フレームにしない NI を組み合わせる |
+| D+DZ+RPS+C5 / C10 | `nack: chain`, `nack_threshold: 0.05 / 0.1` | 参照の連鎖に沿って足した欠損率 D(t) = D(参照先) + 欠損率(t) がしきい値を超えたら。許容したずれの積み重なりを抑える |
+| D+DZ+RPS+E | `nack: estimate`, `nack_threshold: 0.5`, `nack_window: 3` | 最初の 3 フレームでパケット損失率 p̂ を推定（その間は keep_i と同じ）。以降は、無傷で届く確率 (1 − p̂)^k が 0.5 未満なら許容（NACK しても無傷のフレームはほとんど得られない）、0.5 以上なら 1 パケットでも落ちたら |
+| D+DZ+RPS+EB | `nack: excess`, `nack_threshold: 2`, `nack_window: 3` | 同じく p̂ を推定し、落ちたパケット数が k·p̂ + 2·√(k·p̂(1 − p̂)) を超えたら（バーストなど想定より多いロスだけ） |
+| D+DZ+RPS+M1 | `nack: damage`, `nack_threshold: 0.01` | 届いた値から推定した特徴の相対誤差を参照の連鎖に沿って足し、1% を超えたら（欠けた量ではなく影響で判断） |
+| D+DZ+RPS+Q30 / Q50 / Q70 | `nack: quantile`, `nack_threshold: 0.3 / 0.5 / 0.7` | それまでの全パケットから損失率 p̂ を推定し続け、落ちたパケット数が二項分布 Bin(k, p̂) の q 分位点を超えたら（しきい値がロス率に追従する） |
+| D+DZ+RPS+RDO（RDO50 / RDO200） | `nack: rdo`, `nack_calibration: runs/nack_calibration`（`nack_threshold: 0.5 / 2`） | NACK したときの精度の得が送信量の損を上回ったら。両者を BD-rate の交換レート μ で比べる（RD 最適化。下の「D+DZ+RPS+RDO」） |
+| D+DZ+RPS+RDO-D | `nack: rdo_d` | D+DZ+RPS+RDO の校正なし版。得を特徴の誤差で測り、交換レートもその場で求める（下の「D+DZ+RPS+RDO-D」） |
 
 - k はそのフレームのデータパケット数です。クラウドはシーケンス番号から、落ちたパケットの数と割合を知っている前提です。
 - `nack_window` は p̂ を推定するフレーム数です。省くとポリシーの既定になります（estimate / excess は 3、quantile は `null`）。
   `null` にすると、最初のフレーム以降の全フレームで p̂ を推定し続けます。
-- RDC+Q（quantile）は、frame の固定しきい値（5% など）の弱点を補うための方式です。固定しきい値は、最適な値がロス率に依存します。
-  ロス率がとても低いと 5% を超えるフレームが無く D+DZ と同じに、とても高いとほぼ全フレームが超えて元の RDC と同じになります。
+- D+DZ+RPS+Q（quantile）は、frame の固定しきい値（5% など）の弱点を補うための方式です。固定しきい値は、最適な値がロス率に依存します。
+  ロス率がとても低いと 5% を超えるフレームが無く D+DZ と同じに、とても高いとほぼ全フレームが超えて元の D+DZ+RPS と同じになります。
   quantile は次のように動きます。
-  - ロス率が低い（k·p̂ ≪ 1）と、分位点が 0 になり、1 パケットでも落ちたら NACK します（元の RDC。参照し直す無事なフレームが十分ある）。
+  - ロス率が低い（k·p̂ ≪ 1）と、分位点が 0 になり、1 パケットでも落ちたら NACK します（元の D+DZ+RPS。参照し直す無事なフレームが十分ある）。
   - ロス率が高いと、そのロス率で普通に起きる程度のロスは許容し、普通より多く落ちたフレームだけを NACK します。
   - q は「どこまでを普通とみなすか」の割合で、ロス率によりません。落ちた数が本当に二項分布に従うなら、
     NACK されるフレームは高々 1 − q の割合です（離散分布なので、ロス率が低いとずっと少なくなります）。
   - 最初のフレームだけは I フレームを許容します。
     p̂ = 0 の間は分位点 0 のまま使います（keep_i には戻しません）。
   - 結果を読むときの注意: p̂ はクリップ（30 フレーム）ごとに推定し直します。低ロスでパケット数の少ない条件では
-    p̂ = 0 の時間が長く、元の RDC とほぼ同じになります。バーストロス（Gilbert）では二項分布の仮定が崩れるので、分位点が低めに出て
+    p̂ = 0 の時間が長く、元の D+DZ+RPS とほぼ同じになります。バーストロス（Gilbert）では二項分布の仮定が崩れるので、分位点が低めに出て
     NACK が多くなりやすくなります。
-- 「元の RDC」の行（各設定の `RDC` / `RDC3`）は `nack: any` を明示しています。卒論の設定の `RDC` / `RDC3` だけは `nack` を書かず、
+- 「元の D+DZ+RPS」の行（各設定の `D+DZ+RPS` / `D+DZ+RPS3`）は `nack: any` を明示しています。卒論の設定の `D+DZ+RPS` / `D+DZ+RPS3` だけは `nack` を書かず、
   既定値に任せます。`nack` の無い古い実行フォルダを `--resume` すると、当時の動作どおり `any` として読みます。
-- RDC+E / EB は、推定した p̂ が 0（推定に使ったパケットが 1 つも落ちていない）の間は RDC+KI と同じに動きます。
+- D+DZ+RPS+E / EB は、推定した p̂ が 0（推定に使ったパケットが 1 つも落ちていない）の間は D+DZ+RPS+KI と同じに動きます。
   また、許容すると決めたフレームはどれだけ欠けていても許容するので、許容したずれの累積に上限がありません（chain / damage との違い）。
-- RDC+M1 の誤差の推定は、欠けた要素を参照先・直前の f̂ で補う `concealment: hold` が前提です。hold 以外や restorer とは組み合わせられません。
+- D+DZ+RPS+M1 の誤差の推定は、欠けた要素を参照先・直前の f̂ で補う `concealment: hold` が前提です。hold 以外や restorer とは組み合わせられません。
 - any 以外のポリシーは、参照先をたどると NACK 済みのフレームがあるフレームには NACK を送りません。端末が自分で壊れたと推論できるので、重複を省きます。
-  any は元の RDC と結果を一致させるため、落ちたフレームすべてに NACK を送ります。
-- RDC+RDO は校正値が要ります。先に `scripts/nack_calibrate.py` を実行してください（下の「RDC+RDO」）。
+  any は元の D+DZ+RPS と結果を一致させるため、落ちたフレームすべてに NACK を送ります。
+- D+DZ+RPS+RDO は校正値が要ります。先に `scripts/nack_calibrate.py` を実行してください（下の「D+DZ+RPS+RDO」）。
 - 結果の列: `nack`, `nack_threshold`（実際に使ったしきい値。設定で省いたときはポリシーの既定値）, `nack_window`, `rdc_fallback`。
   効果は `forced_intra_per_frame`（I フレームで送り直した割合）と `bytes_per_frame` で見ます。
 
 比較用の設定は `configs/packet_loss_ucf101_nack.yaml` です。条件は、パケット数の違う RN-L1 / RN-L2 / VGG-16 / Eff-S4 の 4 つです。
-方式は D+DZ・RDC と上の全手法、ビット数は 2〜8、損失は Bernoulli と Gilbert（L = 4）の 0.01 / 0.05 / 0.1 です（メイン実験の損失条件の部分集合）。
+方式は D+DZ・D+DZ+RPS と上の全手法、ビット数は 2〜8、損失は Bernoulli と Gilbert（L = 4）の 0.01 / 0.05 / 0.1 です（メイン実験の損失条件の部分集合）。
 
 設定ファイルの決まり:
 - `packet_loss_ucf101_nack.yaml` には NACK ポリシーの**全方式**を登録します。新しい方式を作ったら、まずここに足します。
 - 方式や条件を絞った小さな実験は `packet_loss_ucf101_nack_<目的>.yaml` として作り、`base: packet_loss_ucf101_nack.yaml` で
   schemes などだけを置き換えます。方式の名前と設定は nack と同じにします（`tests/test_nack.py` で確かめています）。
 - `packet_loss_ucf101_nack_tune.yaml`: frame のしきい値（F5 / F10 / F20）と NI との組み合わせ（F5+NI / F10+NI）を、
-  RDC・D+DZ と比べる絞り込みです。実行時間を抑えるため、ビット数は 2 / 4 / 8、損失は 5 条件にしています。
-  `runs/packet_loss_ucf101_nack_20898` の結果で RDC+F5 が最良で、RN-L1・p=0.1 では F5 でも 82% のフレームを
+  D+DZ+RPS・D+DZ と比べる絞り込みです。実行時間を抑えるため、ビット数は 2 / 4 / 8、損失は 5 条件にしています。
+  `runs/packet_loss_ucf101_nack_20898` の結果で D+DZ+RPS+F5 が最良で、RN-L1・p=0.1 では F5 でも 82% のフレームを
   I フレームで送っていたことから作りました。
-- `packet_loss_ucf101_nack_adaptive.yaml`: ロス率に追従する RDC+Q30 / Q50 / Q70 を、固定しきい値の RDC+F5・元の RDC・D+DZ と
+- `packet_loss_ucf101_nack_adaptive.yaml`: ロス率に追従する D+DZ+RPS+Q30 / Q50 / Q70 を、固定しきい値の D+DZ+RPS+F5・元の D+DZ+RPS・D+DZ と
   比べます。最適な q がロス率によらず 1 つに決まるかを確かめるのが目的です。固定しきい値が効かなくなる低ロス
   （Bernoulli 0.002 / 0.01）も入れています。ビット数は 2 / 4 / 8 です。
-- `packet_loss_ucf101_nack_rdo.yaml`: RDC+RDO（倍率 0.5 / 1 / 2）を、固定しきい値の RDC+F5 / F10・元の RDC・D+DZ と比べます。
-  RDC+RDO が、どのロス率・モデルでもその条件で一番良い F に近いかと、倍率 1 が最良か（倍率もロス率に依存しないか）を確かめます。
-  先に校正が要ります（下の「RDC+RDO」）。
+- `packet_loss_ucf101_nack_rdo.yaml`: D+DZ+RPS+RDO（倍率 0.5 / 1 / 2）を、固定しきい値の D+DZ+RPS+F5 / F10・元の D+DZ+RPS・D+DZ と比べます。
+  D+DZ+RPS+RDO が、どのロス率・モデルでもその条件で一番良い F に近いかと、倍率 1 が最良か（倍率もロス率に依存しないか）を確かめます。
+  先に校正が要ります（下の「D+DZ+RPS+RDO」）。
 
 ```bash
 python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_nack.yaml
 # Slurm（target が 4 つ）。図と表は、全条件が終わるとまとめ用のジョブが自動で作る
 CONFIG=configs/packet_loss_ucf101_nack.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch
 CONFIG=configs/packet_loss_ucf101_nack_tune.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch   # 絞り込み
-CONFIG=configs/packet_loss_ucf101_nack_adaptive.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch   # RDC+Q
-# RDC+RDO: 校正（target ごと）が全て終わってから評価を投げる
+CONFIG=configs/packet_loss_ucf101_nack_adaptive.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch   # D+DZ+RPS+Q
+# D+DZ+RPS+RDO: 校正（target ごと）が全て終わってから評価を投げる
 CONFIG=configs/packet_loss_ucf101_nack_rdo.yaml sbatch --array=0-3 scripts/slurm/nack_calibrate.sbatch
 CONFIG=configs/packet_loss_ucf101_nack_rdo.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch
 ```
 
-##### RDC+RDO: 精度の得と送信量の損を BD-rate の交換レートで比べる
+##### D+DZ+RPS+RDO: 精度の得と送信量の損を BD-rate の交換レートで比べる
 
 固定しきい値（F5 など）も分位点（Q50 など）も、最適な値はロス率やモデルで変わります（nack_tune では RN-L1・p=0.1 で F10 が最良、
-F5 は +84%。RDC+Q は RN-L1 では良いが Eff-S4 で負ける）。そこで RDC+RDO では、NACK するかを「その NACK で BD-rate が良くなるか」で直接決めます。
+F5 は +84%。D+DZ+RPS+Q は RN-L1 では良いが Eff-S4 で負ける）。そこで D+DZ+RPS+RDO では、NACK するかを「その NACK で BD-rate が良くなるか」で直接決めます。
 
 - **評価関数からの導き方**: BD-rate は同じ一致率を得るのに要る ln R の差です。そこで、各ビット数の点で J = ln R − μ·A を小さくします。
   μ = d ln R / dA は、ロスなしの R–A 曲線のそのビット数での傾きです（ビット数を上げて一致率を「買う」ときの値段）。
@@ -747,7 +747,7 @@ F5 は +84%。RDC+Q は RN-L1 では良いが Eff-S4 で負ける）。そこで
 出力は `runs/nack_calibration/<モデル名>_<分割点>.json` です。方式の `nack_calibration` にこのフォルダを指定すると、
 中の JSON をすべて読みます。JSON の `loss_curve` には、1 フレームで欠けた割合 ℓ → 一致率 a_b(ℓ) の表も入っています（確認用）。
 μ はビット数の隣の点との差分なので、評価の `bits` を変えたら校正し直してください。校正値には測ったときの bits と GoP 長が入っていて、
-評価の設定と違えば `packet_loss_sweep.py` が開始前に止まります（例: bits 2 / 4 / 6 / 8 の `packet_loss_ucf101_nack.yaml` で RDC+RDO を
+評価の設定と違えば `packet_loss_sweep.py` が開始前に止まります（例: bits 2 / 4 / 6 / 8 の `packet_loss_ucf101_nack.yaml` で D+DZ+RPS+RDO を
 走らせるなら、その設定で校正し直す）。同じ target の JSON がフォルダに 2 つあっても止まります。
 
 ```bash
@@ -755,13 +755,13 @@ python scripts/nack_calibrate.py --config configs/packet_loss_ucf101_nack_rdo.ya
 python scripts/nack_calibrate.py --config configs/packet_loss_ucf101_nack_rdo.yaml --target 1 --clips 2  # 動作確認
 ```
 
-##### RDC+RDO-D: 校正なし版（特徴の誤差で比べる）
+##### D+DZ+RPS+RDO-D: 校正なし版（特徴の誤差で比べる）
 
-RDC+RDO は、モデルごとに校正値（μ と δ(e)）を事前に測ります。重みは変えず推論するだけですが、モデルを替えるたびにデータを
-用意して測る手間がかかり、「再学習が要らず、どのモデルにもすぐ使える」という利点が弱まります。RDC+RDO-D はこの事前の測定をなくします。
+D+DZ+RPS+RDO は、モデルごとに校正値（μ と δ(e)）を事前に測ります。重みは変えず推論するだけですが、モデルを替えるたびにデータを
+用意して測る手間がかかり、「再学習が要らず、どのモデルにもすぐ使える」という利点が弱まります。D+DZ+RPS+RDO-D はこの事前の測定をなくします。
 
 - **考え方**: 一致率が、誤差の出どころ（量子化か、欠けか）によらず、特徴の相対誤差の合計 D = D_q + e だけで決まる（A = g(D)）と仮定します。
-  すると RDC+RDO の得 μ·ΔA = (d ln R / dA)·g′(D)·ΔD の g′ が、μ = (d ln R / dD) / g′ と打ち消し合い、モデルの性質 g が消えます。
+  すると D+DZ+RPS+RDO の得 μ·ΔA = (d ln R / dA)·g′(D)·ΔD の g′ が、μ = (d ln R / dD) / g′ と打ち消し合い、モデルの性質 g が消えます。
 
   NACK ⇔ λ · Σ_s [e_s^許容 − e_s^NACK] > ΔR / R̄、λ = −d ln R / dD（量子化器の R–D 曲線の傾き）
 
@@ -781,21 +781,21 @@ RDC+RDO は、モデルごとに校正値（μ と δ(e)）を事前に測りま
   また、g を直線とみなせるのは誤差が小さい範囲で、大きく欠けて一致率が頭打ちになる領域では外れます。
   クリップの最初のフレーム（まだ P フレームを受けていない）は、P フレームの送信量を 0 とみなし、λ は I フレームだけから求めます。
   bits = 2 では、1 bit 粗い量子化器（インデックス [−1, 0]）が正の値を 0 に潰すので、λ が小さく（NACK しにくく）出ます。
-- RDC+RDO と同じ実験（`packet_loss_ucf101_nack_rdo.yaml`）に並べ、両者の差で仮定が成り立つかを確かめます。
+- D+DZ+RPS+RDO と同じ実験（`packet_loss_ucf101_nack_rdo.yaml`）に並べ、両者の差で仮定が成り立つかを確かめます。
 
 Slurm を使わずに直接実行したときだけ、`python scripts/packet_loss_plot.py runs/<実行フォルダ>` を手で実行します。
-`packet_loss_plot.py` は、RDC の方式が 2 つ以上ある結果では次の 2 つも書き出します。
+`packet_loss_plot.py` は、D+DZ+RPS の方式が 2 つ以上ある結果では次の 2 つも書き出します。
 
 - `figures/rdc_policies.md`: 次の 3 種類の表
   1. 損失条件 × 方式の総合表。D+DZ を基準にした BD-rate / BD-agreement の条件平均で、件数付き。各行の最良を太字にし、
      最後の行は「ロスあり全体」の平均です
-  2. 元の RDC を基準にした同じ表。どのポリシーが RDC を改善したかが分かります
+  2. 元の D+DZ+RPS を基準にした同じ表。どのポリシーが D+DZ+RPS を改善したかが分かります
   3. `--bits` のビット数での詳細。条件 × 損失条件ごとの一致率・送信量・I フレームにした割合・NACK 数
-- `figures/rdc_policies.png`: D+DZ・RDC・各ポリシーだけの rate–agreement 図
+- `figures/rdc_policies.png`: D+DZ・D+DZ+RPS・各ポリシーだけの rate–agreement 図
 
 ### SDC（Synchronized Delta Coding）: ロス報告でクラウドの状態に合わせる差分符号化
 
-RDC は「NACK する／しない」の二択です。そのため、どこまでのロスを許容するかのしきい値（F5 / F10 / Q など）が要り、
+D+DZ+RPS は「NACK する／しない」の二択です。そのため、どこまでのロスを許容するかのしきい値（F5 / F10 / Q など）が要り、
 最適な値はロス率と 1 フレームのパケット数で変わります（`runs/packet_loss_ucf101_nack_tune_20944`・
 `runs/packet_loss_ucf101_nack_adaptive_21332`）。また、1 フレームが 100 パケット以上あると I フレームはほぼ必ずどこか欠けるので、
 「I フレームは許容」も「I フレームは必ず NACK」もうまくいきません。
@@ -810,7 +810,7 @@ SDC は、動画符号化のエラートラッキング（エンコーダがデ�
 その結果、ロスによるずれは、報告が届いた後の P フレームから直り始めます。低ビットでは差分が量子化の範囲を超えて数フレームかかることがあり、
 修正を運ぶ P フレーム自体が落ちれば、それもまた報告して直します。
 
-- RDC との違い:
+- D+DZ+RPS との違い:
   - NACK するかどうかの判断（しきい値）がありません。
   - 参照できるフレームが無いときに I フレームへ逃げることもありません（`forced_intra_per_frame` は常に 0）。
   - I フレームの欠けも、その後の P フレームで埋まります。
@@ -818,10 +818,10 @@ SDC は、動画符号化のエラートラッキング（エンコーダがデ�
 - ARQ との違い: 落ちたパケットを再送して待つのではなく、修正を次のフレームの差分に混ぜて送ります。そのため遅延が増えません。
 - フィードバックの量: 報告 1 つは、ヘッダ 6 バイト（フレーム番号 u32 + パケット数 u16）とパケット数ビットです。
   結果の `feedback_bytes_per_frame` に出ます。報告の数は `nacks_per_frame` に入ります。
-- 報告がまだ届いていないフレームは、全て届いたとみなします。フィードバック路でのロスは扱いません（RDC と同じ）。
+- 報告がまだ届いていないフレームは、全て届いたとみなします。フィードバック路でのロスは扱いません（D+DZ+RPS と同じ）。
   パケットが全て落ちたフレームも、クラウドはフレーム番号の欠けで気づいて報告できる前提です。
 - 端末がクラウドの状態を再現する範囲は前の GoP の先頭以降なので、`feedback_delay` は GoP + 1 以下にします（検証で確かめます）。
-- RDC の NACK も、比べられるよう 1 つ 4 バイト（フレーム番号）として `feedback_bytes_per_frame` に数えます。
+- D+DZ+RPS の NACK も、比べられるよう 1 つ 4 バイト（フレーム番号）として `feedback_bytes_per_frame` に数えます。
 - ロスが無ければ、フィードバックなしの D+DZ と全く同じ符号化になります。
 
 | 名前 | 設定 |
@@ -834,10 +834,10 @@ SDC は、動画符号化のエラートラッキング（エンコーダがデ�
 SDC / SDC3 は、卒論のメイン実験（`configs/packet_loss_ucf101_thesis.yaml`）に提案手法として入っています。
 
 小実験の設定は `configs/packet_loss_ucf101_sdc.yaml` です。
-- 方式は D+DZ・RDC・RDC+F5（NACK ポリシーの最良）・SDC・SDC3 です。RDC 系の定義は nack の設定と同じです。
+- 方式は D+DZ・D+DZ+RPS・D+DZ+RPS+F5（NACK ポリシーの最良）・SDC・SDC3 です。D+DZ+RPS 系の定義は nack の設定と同じです。
 - 条件・ビット数（2 / 4 / 8）・損失は nack_adaptive と同じにしてあります。
-- 同じ実行の中に RDC があるので、`rdc_policies.md` には D+DZ を基準にした表と、RDC を基準にした表の両方が出ます。
-- `packet_loss_plot.py` の `rdc_policies.md` / `rdc_policies.png` は、RDC 系と SDC（rdc か sync が真の方式）をまとめて比べます。
+- 同じ実行の中に D+DZ+RPS があるので、`rdc_policies.md` には D+DZ を基準にした表と、D+DZ+RPS を基準にした表の両方が出ます。
+- `packet_loss_plot.py` の `rdc_policies.md` / `rdc_policies.png` は、D+DZ+RPS 系と SDC（rdc か sync が真の方式）をまとめて比べます。
 
 ```bash
 CONFIG=configs/packet_loss_ucf101_sdc.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch
@@ -860,8 +860,8 @@ CONFIG=configs/packet_loss_ucf101_sdc.yaml sbatch --array=0-3 scripts/slurm/pack
   - **単純 Gilbert**（バースト）: 1 フレームの中で連続して落ちると、パリティが足りなくなりやすいです
   - パケット数が少ないフレーム（疎な P フレームや 2 ビット）では m が 1 になり、比率 r より冗長になります（切り上げのため）
 - 設定は方式の `fec: r`（`configs/packet_loss_ucf101.yaml` に D+DZ+FEC10（r=0.1）/ D+DZ+FEC25（r=0.25）がある）。
-  符号化は D+DZ と同じなので、パケット分割は D+DZ のものを使い回します。RDC（`rdc: true`）や restorer とも組み合わせられます。
-  RDC と組み合わせると、FEC で復元できなかったフレームだけ NACK を返します
+  符号化は D+DZ と同じなので、パケット分割は D+DZ のものを使い回します。D+DZ+RPS（`rdc: true`）や restorer とも組み合わせられます。
+  D+DZ+RPS と組み合わせると、FEC で復元できなかったフレームだけ NACK を返します
 - Python からは `fec_parity(k, r)` でパリティ数、`fec_recover(lost, k)` で復元後のデータパケットのロスを求めます（`splitcomp.temporal`）
 - 結果の列:
   - `fec_rate`: パリティの比率 r（0 = FEC なし）
@@ -895,12 +895,12 @@ CONFIG=configs/packet_loss_ucf101_fec.yaml sbatch --array=0-1 scripts/slurm/pack
 確認ポイント:
 - `no_loss` で D+DZ と `agreement` / `feature_mse` が一致し、`bytes_per_frame` だけが約 r 以上増えること（ロスがなくても常にかかる代償）
 - `residual_loss_rate` が `loss_rate` よりどれだけ小さいか。損失率がパリティの比率を超えると急に効かなくなる（崖のような振る舞い）
-- 同じ送信量の増え方で、RDC（ロスなしでは増えないが、ロス率が高いと古い参照・強制 I フレームで増える）や多系列 DPCM と比べてどうか（`rate_vs_agreement.png`）
+- 同じ送信量の増え方で、D+DZ+RPS（ロスなしでは増えないが、ロス率が高いと古い参照・強制 I フレームで増える）や多系列 DPCM と比べてどうか（`rate_vs_agreement.png`）
 - frame 損失では D+DZ と同じ agreement になる（効かない）こと
 
 ### フィードバック方式の比較手法: GoP 短縮・ARQ・H.264（D+DZ+G10 / G5、D+DZ+ARQ1 / ARQ、H264）
 
-フィードバックを使う方式（卒論の提案手法 SDC・RDC）と比べるための、よく知られたロス対策です。どれも `configs/packet_loss_ucf101.yaml` の `schemes` に入っています。
+フィードバックを使う方式（卒論の提案手法 SDC と、比較手法の D+DZ+RPS）と比べるための、よく知られたロス対策です。どれも `configs/packet_loss_ucf101.yaml` の `schemes` に入っています。
 関連研究のうち SI-NR（tail の再学習が前提）と ETR（遅延のモデルが前提）は比較に入れていません。理由は [rdc.md の「比較に入れていない手法」](rdc.md#比較に入れていない手法) を参照。
 
 | 方式 | 何をするか | 設定 | ロスなしの代償 |
@@ -924,7 +924,7 @@ CONFIG=configs/packet_loss_ucf101_fec.yaml sbatch --array=0-1 scripts/slurm/pack
   再送の要求は 1 回ごとに NACK 1 つとして `nacks_per_frame` に数えます。`residual_loss_rate` は再送した後のデータパケットの損失率
 - `packets_per_frame` と `loss_rate` は再送分も含みます（`loss_rate` は再送も含めた、通信路での損失率）
 - 符号化は D+DZ と同じなので、D+DZ の符号化を使い回します。`fec` や `rdc` との併用はできません
-  （RDC と併用すると `nacks_per_frame` に再送の要求と RDC の NACK が混ざるため）。`arq: -1` は損失率 1 の条件とは使えません（再送が終わらない）
+  （D+DZ+RPS と併用すると `nacks_per_frame` に再送の要求と D+DZ+RPS の NACK が混ざるため）。`arq: -1` は損失率 1 の条件とは使えません（再送が終わらない）
 
 **H264**（`src/splitcomp/temporal/videocodec.py`。仕組みは [rdc.md の 9 章](rdc.md#h264-中間特徴を-h264-で送る) にも図で説明しています）
 - PyAV（`pip install -e ".[video]"`）に同梱の libx264 で符号化し、ffmpeg の h264 復号器で復号します。コーデックは自分では実装していません
@@ -944,7 +944,7 @@ CONFIG=configs/packet_loss_ucf101_fec.yaml sbatch --array=0-1 scripts/slurm/pack
 - FEC・ARQ は H264 とも組み合わせられます（`codec: h264` に `fec` / `arq` を足す）。rdc / restorer / streams は使えません
 
 ```bash
-python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.yaml --scheme D+DZ --scheme RDC \
+python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.yaml --scheme D+DZ --scheme D+DZ+RPS \
     --scheme D+DZ+G10 --scheme D+DZ+ARQ1 --scheme D+DZ+ARQ --scheme H264
 ```
 
@@ -953,14 +953,14 @@ python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.ya
 | 方式 | 送信量 [KB/フレーム] p=0 → 0.05 → 0.2 | 一致率 p=0 / 0.05 / 0.2 |
 |---|---|---|
 | D+DZ | 31.1 → 31.1 → 31.1 | 0.917 / 0.867 / 0.433 |
-| RDC | 31.1 → 40.6 → 90.1 | 0.917 / 0.917 / 0.883 |
+| D+DZ+RPS | 31.1 → 40.6 → 90.1 | 0.917 / 0.917 / 0.883 |
 | D+DZ+G10 | 36.2 → 36.2 → 36.2 | 0.933 / 0.900 / 0.750 |
 | D+DZ+ARQ1 | 31.1 → 32.3 → 35.2 | 0.917 / 0.900 / 0.833 |
 | D+DZ+ARQ | 31.1 → 32.4 → 36.3 | 0.917 / 0.917 / 0.917 |
 | H264（QP 32） | 29.9 → 29.9 → 29.9 | 0.883 / 0.900 / 0.750 |
 
 確認ポイント:
-- `no_loss` で ARQ / RDC の送信量が D+DZ と同じ、G10 / G5 は多いこと
+- `no_loss` で ARQ / D+DZ+RPS の送信量が D+DZ と同じ、G10 / G5 は多いこと
 - ARQ（全て届くまで）の `residual_loss_rate` が 0 で、送信量の増加がおよそ 1/(1−p) 倍であること
 - H264 はロスなしでも QP によって一致率が変わる。同じ送信量の D+DZ と比べるには `rate_vs_agreement.png` を見る
 
@@ -988,7 +988,7 @@ adaptive で 0.23（Sym）/ 0.29（DZ）bpe、intra で 1.18 bpe でした（int
 `intra` では、差分が小さいほどインデックスが 0 付近に集まり、送信量が減ります。差分が ±2^(b−1)·q を超えた要素は飽和（クリップ）します。
 
 - q は毎フレームのパケットヘッダで送っているので、復号器は変わりません
-- RDC で P フレームの代わりに I フレームにしたときは、そのフレームの q に切り替えます
+- D+DZ+RPS で P フレームの代わりに I フレームにしたときは、そのフレームの q に切り替えます
 - `clip: max` は範囲 R を max|x| にします（クリップしない）。q 固定の効果が「P99 クリップをやめたこと」から来ていないかを確かめる比較用です
 - Python からは `TemporalEncoder(..., p_step="intra", p_step_scale=1.0)`（指定しなければこれ。決め直すなら `p_step="adaptive"`）、量子化だけなら `quantize(x, bits, mode, step=q)`
 - 結果の列（全ての方式で出る）:
