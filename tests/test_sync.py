@@ -180,5 +180,5 @@ def test_plot_counts_sync_as_feedback_scheme():
 
     plot = _load_script("packet_loss_plot")
     df = pd.DataFrame({"scheme": ["D+DZ", "RDC", "SDC"], "rdc": [False, True, False], "sync": [False, False, True]})
-    assert plot.rdc_schemes(df) == ["RDC", "SDC"]
+    assert plot.rdc_schemes(df) == ["SDC", "RDC"]  # SCHEMES の順（提案手法の SDC が先）
     assert plot.rdc_schemes(df.drop(columns="sync")) == ["RDC"]  # sync 列の無い古い結果

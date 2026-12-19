@@ -17,8 +17,8 @@
     burst_length.png                    Gilbert のバースト長が 2 つ以上あるとき: 横軸 = バースト長（左端は Bernoulli）の BD 値
     summary.md                          ロスなしの表、損失の系列ごとの表、DPCM が FD を下回る損失率、BD-rate / BD-agreement の表、
                                         バースト長ごとの BD-rate / BD-agreement の表
-    rdc_policies.md / rdc_policies.png  RDC の方式が 2 つ以上あるとき: NACK ポリシーなどの比較（BD の総合表・RDC 基準の表・
-                                        --bits での詳細）と、D+DZ・RDC 系だけの rate–agreement 図
+    rdc_policies.md / rdc_policies.png  フィードバックを使う方式（RDC 系・SDC）が 2 つ以上あるとき: NACK ポリシーや SDC の比較（BD の総合表・
+                                        RDC 基準の表・--bits での詳細）と、D+DZ・フィードバック方式だけの rate–agreement 図
 
 図と表は「条件」（モデルと分割点の組）ごとに分ける。論文の 12 条件は略称（Eff-S4, RN-L2, VGG-16, MN-S14 など）で表し、
 論文 Table 3 の順に並べる（表の model 列も、この略称になる）。
@@ -47,10 +47,10 @@ from splitcomp.config import upgrade_legacy_loss_name, upgrade_legacy_rdc_name  
 from splitcomp.temporal.paper_values import KEYS, LABEL  # noqa: E402
 
 # 方式の表示順と色・マーカー（すべての図で共通）。結果に無い方式は main で除く
-SCHEMES = ["F+Sym", "D+Sym", "D+DZ", "D+DZ+QA", "D+DZ+R", "D+DZ+S2", "D+DZ+S5", "RDC", "RDC3",
+SCHEMES = ["F+Sym", "D+Sym", "D+DZ", "D+DZ+QA", "D+DZ+R", "D+DZ+S2", "D+DZ+S5", "SDC", "SDC3", "RDC", "RDC3",
            "RDC+KI", "RDC+NI", "RDC+N1", "RDC+N3", "RDC+F2", "RDC+F5", "RDC+F10", "RDC+F20",
            "RDC+F5+NI", "RDC+F10+NI", "RDC+C5", "RDC+C10", "RDC+E", "RDC+EB", "RDC+M1",
-           "RDC+Q30", "RDC+Q50", "RDC+Q70", "RDC+RDO", "RDC+RDO50", "RDC+RDO200", "RDC+RDO-D", "SDC", "SDC3",
+           "RDC+Q30", "RDC+Q50", "RDC+Q70", "RDC+RDO", "RDC+RDO50", "RDC+RDO200", "RDC+RDO-D",
            "D+DZ+FEC10", "D+DZ+FEC25",
            "D+DZ+G10", "D+DZ+G5", "D+DZ+ARQ1", "D+DZ+ARQ", "H264", "D+DZ+Cmax", "D+DZ+QI", "D+DZ+QI0.5", "D+DZ+QI2"]
 SCHEME_STYLE = {
@@ -89,9 +89,9 @@ SCHEME_STYLE = {
     "RDC+RDO200": {"color": "#f4511e", "marker": ">", "linestyle": "--"},
     "RDC+RDO-D": {"color": "#bf360c", "marker": "D", "linestyle": "-."},  # rdo_d（校正なし。特徴の誤差で比べる）
     # SDC（ロス報告でクラウドの f̂ に合わせる差分符号化）
-    "SDC": {"color": "#d32f2f", "marker": "P"},
-    "SDC3": {"color": "#d32f2f", "marker": "*", "linestyle": "--"},
-    "D+DZ+FEC10": {"color": "#e53935", "marker": "h"},  # FEC（パリティ 10%）
+    "SDC": {"color": "#b71c1c", "marker": "P"},  # 卒論の提案手法（ほかと重ならない濃い赤）
+    "SDC3": {"color": "#b71c1c", "marker": "*", "linestyle": "--"},
+    "D+DZ+FEC10": {"color": "#90a4ae", "marker": "h"},  # FEC（パリティ 10%。FEC25 と同じ青灰色の系統）
     "D+DZ+FEC25": {"color": "#546e7a", "marker": "p"},  # FEC（パリティ 25%）
     "D+DZ+G10": {"color": "#8d6e63", "marker": "<", "linestyle": ":"},  # GoP 10
     "D+DZ+G5": {"color": "#a1887f", "marker": ">", "linestyle": ":"},  # GoP 5

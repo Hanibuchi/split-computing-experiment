@@ -142,9 +142,12 @@ Video Streams"（IEEE Access 2026）の方式を、パケットロスのある�
 下の `configs/packet_loss_ucf101.yaml`（これまでのメイン実験）を base にして、schemes と losses だけを置き換えています。
 12 条件・ビット数 2/4/6/8・GoP 30・クリップ 30 本・シード 3 つ・損失の条件などは同じです。
 
-- **方式（9）**:
+- **方式（11）**:
   - 論文の F+Sym / D+Sym / D+DZ（D+DZ が BD 値の基準）
-  - 提案手法の RDC と、NACK が 3 フレーム後に届く RDC3（フィードバック遅延の影響を見る）
+  - 提案手法の SDC（エラートラッキング型。[下の SDC の節](#sdcsynchronized-delta-coding-ロス報告でクラウドの状態に合わせる差分符号化)）と、
+    ロス報告が 3 フレーム後に届く SDC3（フィードバック遅延の影響を見る）
+  - 比較手法の RDC（参照フレーム選択（RPS）型）と、NACK が 3 フレーム後に届く RDC3。
+    フィードバックを使う 2 つの定番の考え方（RPS 型とエラートラッキング型）を比べるために残す
   - FEC（D+DZ+FEC10 / FEC25）
   - GoP 短縮（D+DZ+G10 / G5）
 
@@ -161,8 +164,9 @@ Video Streams"（IEEE Access 2026）の方式を、パケットロスのある�
   - 単純 Gilbert モデル（`name: gilbert`）: Good / Bad の 2 状態のマルコフ連鎖で、Good では落ちず、Bad では必ず落ちます。
     パラメータは平均ロス率 p と平均バースト長 L の 2 つです（各状態の中でも確率的に落ちる 4 パラメータの Gilbert-Elliott モデルの特別な場合）。
   - L を 1 つの値に決める根拠に頼らないよう、L を振って結論が L によらないかを見ます（感度分析）。
-- **実行時間**: 時間のほとんどは RDC が占めます。RDC は損失条件ごとに符号化し直し、ほかの方式は 1 回の符号化で済むためです。
-  RDC・RDC3 の 2 方式 × 4 ビット数 × 12 条件 = 96 で、これまでのメイン実験と同じです。
+- **実行時間**: 時間のほとんどはフィードバックを使う SDC・RDC が占めます。損失条件ごとに符号化し直し、ほかの方式は 1 回の符号化で済むためです。
+  SDC・SDC3・RDC・RDC3 の 4 方式 × 4 ビット数 × 12 条件 = 192 で、これまでのメイン実験（RDC・RDC3 だけの 96）の 2 倍以上です。
+  SDC は一度ロスの報告を受けるとクリップの終わりまでフィードバックなしの符号化を使い回せず、報告のたびにクラウドの復号を再現するので、1 本あたりは RDC より重くなりえます。
 - **結果の見方**: `packet_loss_plot.py` は、Gilbert を L ごとに別の系列として扱います。
   - 表: `summary.md` の BD の表と一致率の表は L ごとに分かれます。
   - 一致率の図: `agreement_vs_loss_gilbert_L4.png` のように L ごとに 1 枚です。
@@ -187,9 +191,9 @@ CONFIG=configs/packet_loss_ucf101_thesis.yaml sbatch --array=0-11 scripts/slurm/
   - NACK ポリシーの比較などの小さな実験（`packet_loss_ucf101_nack*.yaml` / `_sdc.yaml` / `_quick.yaml`）は、計算時間を抑えるため条件を絞っている
 - **扱わない項目**: 帯域・遅延・deadline。パケットロス実験の結果（一致率・送信量）はこれらに依存しないので、設定にも出てこない。
   RDC の NACK の遅れもフレーム数 `feedback_delay: d` だけで表す
-- 独自の方式として、多系列 DPCM（D+DZ+S2 / S5）、提案手法 RDC（Re-anchored Delta Coding。RDC / RDC3）、FEC（D+DZ+FEC10 / FEC25）を比べる。
-  RDC の比較手法として、よく知られたロス対策の GoP 短縮（D+DZ+G10 / G5）・ARQ（D+DZ+ARQ1 / ARQ。送信量で比べる）・
-  H.264 で中間特徴を送る方式（H264）も比べる（下の「RDC の比較手法」を参照）
+- 独自の方式として、多系列 DPCM（D+DZ+S2 / S5）、RDC（Re-anchored Delta Coding。RDC / RDC3）、SDC（Synchronized Delta Coding。SDC / SDC3。卒論の提案手法）、FEC（D+DZ+FEC10 / FEC25）を比べる。
+  SDC・RDC の比較手法として、よく知られたロス対策の GoP 短縮（D+DZ+G10 / G5）・ARQ（D+DZ+ARQ1 / ARQ。送信量で比べる）・
+  H.264 で中間特徴を送る方式（H264）も比べる（下の「フィードバック方式の比較手法」を参照）
   ロス補修 net（D+DZ+R）はメイン実験には入れていない（試すときは方式に足す。下の「ロス補修 net」を参照）
 - P フレームの量子化幅は既定の `p_step: intra`（I フレームの q に固定）。論文（式 (9)、Table 8）は P フレームごとに q を
   決め直す設定（adaptive）で、しかも対称量子化なので、ロスなしの一致率は Table 8 と完全には一致しない
@@ -827,6 +831,8 @@ SDC は、動画符号化のエラートラッキング（エンコーダがデ�
 
 `sync` は `scheme: dpcm` だけで使え、`rdc` / `restorer` / `arq` / `codec` とは組み合わせられません。
 
+SDC / SDC3 は、卒論のメイン実験（`configs/packet_loss_ucf101_thesis.yaml`）に提案手法として入っています。
+
 小実験の設定は `configs/packet_loss_ucf101_sdc.yaml` です。
 - 方式は D+DZ・RDC・RDC+F5（NACK ポリシーの最良）・SDC・SDC3 です。RDC 系の定義は nack の設定と同じです。
 - 条件・ビット数（2 / 4 / 8）・損失は nack_adaptive と同じにしてあります。
@@ -892,9 +898,9 @@ CONFIG=configs/packet_loss_ucf101_fec.yaml sbatch --array=0-1 scripts/slurm/pack
 - 同じ送信量の増え方で、RDC（ロスなしでは増えないが、ロス率が高いと古い参照・強制 I フレームで増える）や多系列 DPCM と比べてどうか（`rate_vs_agreement.png`）
 - frame 損失では D+DZ と同じ agreement になる（効かない）こと
 
-### RDC の比較手法: GoP 短縮・ARQ・H.264（D+DZ+G10 / G5、D+DZ+ARQ1 / ARQ、H264）
+### フィードバック方式の比較手法: GoP 短縮・ARQ・H.264（D+DZ+G10 / G5、D+DZ+ARQ1 / ARQ、H264）
 
-提案手法 RDC と比べるための、よく知られたロス対策です。どれも `configs/packet_loss_ucf101.yaml` の `schemes` に入っています。
+フィードバックを使う方式（卒論の提案手法 SDC・RDC）と比べるための、よく知られたロス対策です。どれも `configs/packet_loss_ucf101.yaml` の `schemes` に入っています。
 関連研究のうち SI-NR（tail の再学習が前提）と ETR（遅延のモデルが前提）は比較に入れていません。理由は [rdc.md の「比較に入れていない手法」](rdc.md#比較に入れていない手法) を参照。
 
 | 方式 | 何をするか | 設定 | ロスなしの代償 |

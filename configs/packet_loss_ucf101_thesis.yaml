@@ -5,13 +5,19 @@
 #   （論文 Table 3 の 12 条件・ビット数 2/4/6/8・GoP 30・MTU 1400・shuffle・hold・クリップ 30 本・シード 3 つ・p_step: intra
 #   などは本番と同じ）。損失の条件も本番と同じ。
 #
-# 方式（9）:
+# 方式（11）:
 #   F+Sym / D+Sym / D+DZ: 論文の FD / DPCM / DPCM + dead-zone（D+DZ が BD-rate / BD-agreement の基準）。
 #     F+Sym は差分を取らないのでロスが伝搬しない対照、D+Sym は dead-zone の効果を見る対照
-#   RDC: 提案手法（Re-anchored Delta Coding）。NACK を返す条件は TemporalSchemeConfig の nack の既定値で決まるので、
+#   SDC: 提案手法（Synchronized Delta Coding。動画符号化のエラートラッキングを中間特徴の DPCM に応用）。クラウドは
+#     パケットが落ちたフレームについて落ちたパケットのビット列を返し、端末はクラウドの復号（concealment 込み）を再現して、
+#     クラウドが実際に持つ f̂ との差分で P フレームを送る。NACK のしきい値も I フレームへの逃げも無い。報告は次のフレームまでに届く
+#   SDC3: ロス報告が 3 フレーム後に届く SDC（フィードバック遅延の影響を見る。RDC3 に当たる遅れ）
+#   RDC: 比較手法（Re-anchored Delta Coding。動画符号化の参照フレーム選択（RPS）型）。壊れたフレームの番号だけを返し（NACK）、
+#     端末は壊れていないフレームを参照する。フィードバックを使う 2 つの定番の考え方（RPS 型とエラートラッキング型）を比べる。
+#     NACK を返す条件は TemporalSchemeConfig の nack の既定値で決まるので、
 #     NACK ポリシーの比較（packet_loss_ucf101_nack*.yaml）で一番良かったものを既定にすれば、この設定のままそれになる
 #     （この行には nack を書かない。ほかの設定の「元の RDC」の行は nack: any を明示しているので、既定を変えても変わらない）
-#   RDC3: NACK が 3 フレーム後に届く RDC（フィードバック遅延の影響を見る）。NACK の条件は RDC と同じく既定値に任せる
+#   RDC3: NACK が 3 フレーム後に届く RDC（SDC3 と比べる）。NACK の条件は RDC と同じく既定値に任せる
 #   D+DZ+FEC10 / D+DZ+FEC25: FEC（パケット単位の消失訂正, Reed-Solomon 相当）。パリティ 10% / 25%。
 #     フレームの中で閉じた符号なので、バーストでまとめて落ちると復元できない
 #   D+DZ+G10 / D+DZ+G5: GoP を 10 / 5 フレームに短くする（動画で定番のロス対策）
@@ -26,8 +32,10 @@
 #   平均バースト長の値を 1 つに決める根拠に頼らないよう、L を振って結論が L によらないかを見る（感度分析）。
 #   損失・シードの組は 1（no_loss）+ 12 条件 × 3 シード = 37 通り
 #
-# 実行時間: 時間のほとんどは RDC が占める（損失条件ごとに符号化し直すため。ほかの方式は 1 回の符号化で済む）。
-#   RDC・RDC3 の 2 方式 × 4 ビット数 × 12 条件 = 96 で、本番と同じ。
+# 実行時間: 時間のほとんどはフィードバックを使う SDC・RDC が占める（損失条件ごとに符号化し直すため。ほかの方式は 1 回の符号化で済む）。
+#   SDC・SDC3・RDC・RDC3 の 4 方式 × 4 ビット数 × 12 条件 = 192 で、本番（RDC・RDC3 だけの 96）の 2 倍以上。
+#   SDC は一度ロスの報告を受けるとクリップの終わりまでフィードバックなしの符号化を使い回せず、報告のたびにクラウドの復号を再現するので、
+#   1 本あたりは RDC より重くなりうる。
 #
 #   実行: python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_thesis.yaml
 #   Slurm クラスタ（target が 12 個なので --array=0-11 を付ける）:
@@ -44,7 +52,9 @@ schemes:
   - {name: F+Sym, scheme: fd, p_quant: sym}
   - {name: D+Sym, scheme: dpcm, p_quant: sym}
   - {name: D+DZ, scheme: dpcm, p_quant: dz}
-  - {name: RDC, scheme: dpcm, p_quant: dz, rdc: true, feedback_delay: 1}    # NACK が次のフレームまでに届く
+  - {name: SDC, scheme: dpcm, p_quant: dz, sync: true, feedback_delay: 1}   # 提案手法。ロス報告が次のフレームまでに届く
+  - {name: SDC3, scheme: dpcm, p_quant: dz, sync: true, feedback_delay: 3}  # ロス報告が 3 フレーム後に届く
+  - {name: RDC, scheme: dpcm, p_quant: dz, rdc: true, feedback_delay: 1}    # 比較手法（RPS 型）。NACK が次のフレームまでに届く
   - {name: RDC3, scheme: dpcm, p_quant: dz, rdc: true, feedback_delay: 3}   # NACK が 3 フレーム後に届く
   - {name: D+DZ+FEC10, scheme: dpcm, p_quant: dz, fec: 0.1}    # パリティ 10%（k=20 なら m=2）
   - {name: D+DZ+FEC25, scheme: dpcm, p_quant: dz, fec: 0.25}   # パリティ 25%（k=20 なら m=5）
