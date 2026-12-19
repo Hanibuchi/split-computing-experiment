@@ -1,6 +1,6 @@
 # =====================================================================
-# scripts/packet_loss_sweep.py 用の設定: RDC の NACK を返す条件（NACK ポリシー）の比較
-#   元の RDC は「パケットが 1 つでも落ちたフレーム」を NACK する。1 フレームのパケット数が多い分割点（RN-L1 は P で約 60、
+# scripts/packet_loss_sweep.py 用の設定: D+DZ+RPS の NACK を返す条件（NACK ポリシー）の比較
+#   元の D+DZ+RPS（今の D+DZ+RPS+ANY）は「パケットが 1 つでも落ちたフレーム」を NACK する。1 フレームのパケット数が多い分割点（RN-L1 は P で約 60、
 #   I で約 160 パケット）では損失率が数 % でもほぼ全フレームが NACK され、GoP 先頭の I フレームまで壊れて参照できるフレームが
 #   無くなり、P フレームの代わりに I フレームを送り続ける（送信量が数倍）。少しのロスを許容する条件を比べる。
 #   各ポリシーの定義は src/splitcomp/temporal/nack.py を参照。
@@ -22,8 +22,8 @@
 #     CONFIG=configs/packet_loss_ucf101_nack.yaml sbatch --array=0-3 scripts/slurm/packet_loss.sbatch
 #   図と表: Slurm では全条件が終わるとまとめ用のジョブ（scripts/slurm/packet_loss_merge.sbatch）が自動で作る。
 #     ローカルで直接実行したときだけ python scripts/packet_loss_plot.py runs/<実行フォルダ> を手で実行する
-#     → figures/rdc_policies.md（ポリシーごとの BD-rate / BD-agreement の総合表、RDC を基準にした表、4 bit の詳細）
-#       figures/rdc_policies.png（D+DZ・RDC・各ポリシーだけの rate–agreement 図）
+#     → figures/rdc_policies.md（ポリシーごとの BD-rate / BD-agreement の総合表、D+DZ+RPS を基準にした表、4 bit の詳細）
+#       figures/rdc_policies.png（D+DZ・D+DZ+RPS・各ポリシーだけの rate–agreement 図）
 # =====================================================================
 
 base: packet_loss_ucf101.yaml
@@ -37,54 +37,55 @@ targets:
   - {model: {name: efficientnet_v2_s, pretrained: true, trace_depth: 2}, split_point: features_4}   # Eff-S4: 128x14x14（約 3）
 
 # NACK ポリシー（すべて feedback_delay 1。nack_threshold の意味はポリシーごと）
-#   RDC     : any。1 パケットでも落ちたら NACK（元の RDC）。nack の既定値を変えても元の RDC のままになるよう、nack: any を明示する
-#   RDC+KI  : keep_i。I フレームは必ず許容し、P フレームは 1 パケットでも落ちたら NACK（I フレームが常に参照先に残る）
-#   RDC+NI  : NACK は any のまま、参照できる無事なフレームが無いときに I フレームにせず、通常の参照先（直前）を参照する
-#   RDC+N1 / RDC+N3 : count。落ちたパケットが 1 / 3 個を超えたら NACK
-#   RDC+F2 / RDC+F5 / RDC+F10 / RDC+F20: frame。そのフレームで落ちた要素の割合が 2% / 5% / 10% / 20% を超えたら NACK
-#   RDC+F5+NI / RDC+F10+NI: frame（5% / 10%）に、参照できる無事なフレームが無いときに I フレームにしない（NI）を組み合わせる
-#   RDC+C5 / RDC+C10: chain。参照の連鎖に沿って足した欠損率が 5% / 10% を超えたら NACK（許容したずれの積み重なりを抑える）
-#   RDC+E   : estimate。最初の 3 フレームでパケット損失率 p̂ を推定し、以降は無傷で届く確率 (1−p̂)^k が 0.5 未満なら許容、
+#   D+DZ+RPS     : 既定（frame、しきい値 5%。以前の D+DZ+RPS+F5）。そのフレームで落ちた要素の割合が 5% を超えたら NACK。どの設定でも D+DZ+RPS はこれ
+#   D+DZ+RPS+ANY : any。1 パケットでも落ちたら NACK（元の D+DZ+RPS）
+#   D+DZ+RPS+KI  : keep_i。I フレームは必ず許容し、P フレームは 1 パケットでも落ちたら NACK（I フレームが常に参照先に残る）
+#   D+DZ+RPS+ANY+NI : any に、参照できる無事なフレームが無いときに I フレームにせず、通常の参照先（直前）を参照する（NI）を組み合わせる
+#   D+DZ+RPS+N1 / D+DZ+RPS+N3 : count。落ちたパケットが 1 / 3 個を超えたら NACK
+#   D+DZ+RPS+F2 / D+DZ+RPS+F10 / D+DZ+RPS+F20: frame。そのフレームで落ちた要素の割合が 2% / 10% / 20% を超えたら NACK（5% は D+DZ+RPS）
+#   D+DZ+RPS+NI / D+DZ+RPS+F10+NI: D+DZ+RPS（5%）/ D+DZ+RPS+F10 に、参照できる無事なフレームが無いときに I フレームにしない（NI）を組み合わせる
+#   D+DZ+RPS+C5 / D+DZ+RPS+C10: chain。参照の連鎖に沿って足した欠損率が 5% / 10% を超えたら NACK（許容したずれの積み重なりを抑える）
+#   D+DZ+RPS+E   : estimate。最初の 3 フレームでパケット損失率 p̂ を推定し、以降は無傷で届く確率 (1−p̂)^k が 0.5 未満なら許容、
 #             0.5 以上なら 1 パケットでも落ちたら NACK
-#   RDC+EB  : excess。同じく p̂ を推定し、落ちたパケット数が k·p̂ + 2·√(k·p̂(1−p̂)) を超えたら NACK（想定より多いロスだけ）
-#   RDC+M1  : damage。届いた値から推定した特徴の相対誤差を参照の連鎖に沿って足し、1% を超えたら NACK
-#   RDC+Q30 / RDC+Q50 / RDC+Q70: quantile。それまでの全パケットから損失率 p̂ を推定し続け、落ちたパケット数が二項分布
-#             Bin(k, p̂) の 30% / 50% / 70% 分位点を超えたら NACK。ロス率が低いと 1 パケットでも NACK（元の RDC）、高いと
+#   D+DZ+RPS+EB  : excess。同じく p̂ を推定し、落ちたパケット数が k·p̂ + 2·√(k·p̂(1−p̂)) を超えたら NACK（想定より多いロスだけ）
+#   D+DZ+RPS+M1  : damage。届いた値から推定した特徴の相対誤差を参照の連鎖に沿って足し、1% を超えたら NACK
+#   D+DZ+RPS+Q30 / D+DZ+RPS+Q50 / D+DZ+RPS+Q70: quantile。それまでの全パケットから損失率 p̂ を推定し続け、落ちたパケット数が二項分布
+#             Bin(k, p̂) の 30% / 50% / 70% 分位点を超えたら NACK。ロス率が低いと 1 パケットでも NACK（D+DZ+RPS+ANY と同じ）、高いと
 #             普通に起きる程度のロスは許容する（しきい値がロス率に追従する）
-#   RDC+RDO : rdo。NACK したときの精度の得と送信量の損を、BD-rate の交換レート μ で比べて決める（RD 最適化）。
+#   D+DZ+RPS+RDO : rdo。NACK したときの精度の得と送信量の損を、BD-rate の交換レート μ で比べて決める（RD 最適化）。
 #             損得の見積もりに、scripts/nack_calibrate.py で先に測った校正値（runs/nack_calibration）を使う
 #             この方式を入れて実行するときは、先に「実行する設定で」校正を済ませておく（校正値は bits ごとで、μ はビット数の
 #             隣の点との差分なので、bits が 2 / 4 / 6 / 8 のこの設定と 2 / 4 / 8 の nack_rdo では校正値が違う。違う bits で
 #             測った校正値だと packet_loss_sweep.py が開始前に止まる）:
 #               python scripts/nack_calibrate.py --config configs/packet_loss_ucf101_nack.yaml
-#   RDC+RDO-D: rdo_d。RDC+RDO の校正なし版。一致率ではなく特徴の誤差で得を測り、交換レート λ = −d ln R / dD も受け取った
+#   D+DZ+RPS+RDO-D: rdo_d。D+DZ+RPS+RDO の校正なし版。一致率ではなく特徴の誤差で得を測り、交換レート λ = −d ln R / dD も受け取った
 #             フレームを 1 bit 粗く量子化し直してその場で求める（事前の測定もデータも要らない。モデルの性質は、一致率が誤差の
 #             出どころによらず特徴の誤差の合計で決まるという仮定のもとで打ち消し合う）
 schemes:
   - {name: D+DZ, scheme: dpcm, p_quant: dz}                                                  # BD の基準（NACK なし）
-  - {name: RDC, scheme: dpcm, p_quant: dz, rdc: true, nack: any}
-  - {name: RDC+KI, scheme: dpcm, p_quant: dz, rdc: true, nack: keep_i}
-  - {name: RDC+NI, scheme: dpcm, p_quant: dz, rdc: true, rdc_fallback: ref}
-  - {name: RDC+N1, scheme: dpcm, p_quant: dz, rdc: true, nack: count, nack_threshold: 1}
-  - {name: RDC+N3, scheme: dpcm, p_quant: dz, rdc: true, nack: count, nack_threshold: 3}
-  - {name: RDC+F2, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.02}
-  - {name: RDC+F5, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.05}
-  - {name: RDC+F10, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.1}
-  - {name: RDC+F20, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.2}
-  - {name: RDC+F5+NI, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.05, rdc_fallback: ref}
-  - {name: RDC+F10+NI, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.1, rdc_fallback: ref}
-  - {name: RDC+C5, scheme: dpcm, p_quant: dz, rdc: true, nack: chain, nack_threshold: 0.05}
-  - {name: RDC+C10, scheme: dpcm, p_quant: dz, rdc: true, nack: chain, nack_threshold: 0.1}
-  - {name: RDC+E, scheme: dpcm, p_quant: dz, rdc: true, nack: estimate, nack_threshold: 0.5, nack_window: 3}
-  - {name: RDC+EB, scheme: dpcm, p_quant: dz, rdc: true, nack: excess, nack_threshold: 2.0, nack_window: 3}
-  - {name: RDC+M1, scheme: dpcm, p_quant: dz, rdc: true, nack: damage, nack_threshold: 0.01}
-  - {name: RDC+Q30, scheme: dpcm, p_quant: dz, rdc: true, nack: quantile, nack_threshold: 0.3}
-  - {name: RDC+Q50, scheme: dpcm, p_quant: dz, rdc: true, nack: quantile, nack_threshold: 0.5}
-  - {name: RDC+Q70, scheme: dpcm, p_quant: dz, rdc: true, nack: quantile, nack_threshold: 0.7}
-  - {name: RDC+RDO, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_calibration: runs/nack_calibration}
-  - {name: RDC+RDO50, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_threshold: 0.5, nack_calibration: runs/nack_calibration}
-  - {name: RDC+RDO200, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_threshold: 2.0, nack_calibration: runs/nack_calibration}
-  - {name: RDC+RDO-D, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo_d}
+  - {name: D+DZ+RPS, scheme: dpcm, p_quant: dz, rdc: true}                      # 既定の F5
+  - {name: D+DZ+RPS+ANY, scheme: dpcm, p_quant: dz, rdc: true, nack: any}
+  - {name: D+DZ+RPS+KI, scheme: dpcm, p_quant: dz, rdc: true, nack: keep_i}
+  - {name: D+DZ+RPS+ANY+NI, scheme: dpcm, p_quant: dz, rdc: true, nack: any, rdc_fallback: ref}
+  - {name: D+DZ+RPS+N1, scheme: dpcm, p_quant: dz, rdc: true, nack: count, nack_threshold: 1}
+  - {name: D+DZ+RPS+N3, scheme: dpcm, p_quant: dz, rdc: true, nack: count, nack_threshold: 3}
+  - {name: D+DZ+RPS+F2, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.02}
+  - {name: D+DZ+RPS+F10, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.1}
+  - {name: D+DZ+RPS+F20, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.2}
+  - {name: D+DZ+RPS+NI, scheme: dpcm, p_quant: dz, rdc: true, rdc_fallback: ref}
+  - {name: D+DZ+RPS+F10+NI, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.1, rdc_fallback: ref}
+  - {name: D+DZ+RPS+C5, scheme: dpcm, p_quant: dz, rdc: true, nack: chain, nack_threshold: 0.05}
+  - {name: D+DZ+RPS+C10, scheme: dpcm, p_quant: dz, rdc: true, nack: chain, nack_threshold: 0.1}
+  - {name: D+DZ+RPS+E, scheme: dpcm, p_quant: dz, rdc: true, nack: estimate, nack_threshold: 0.5, nack_window: 3}
+  - {name: D+DZ+RPS+EB, scheme: dpcm, p_quant: dz, rdc: true, nack: excess, nack_threshold: 2.0, nack_window: 3}
+  - {name: D+DZ+RPS+M1, scheme: dpcm, p_quant: dz, rdc: true, nack: damage, nack_threshold: 0.01}
+  - {name: D+DZ+RPS+Q30, scheme: dpcm, p_quant: dz, rdc: true, nack: quantile, nack_threshold: 0.3}
+  - {name: D+DZ+RPS+Q50, scheme: dpcm, p_quant: dz, rdc: true, nack: quantile, nack_threshold: 0.5}
+  - {name: D+DZ+RPS+Q70, scheme: dpcm, p_quant: dz, rdc: true, nack: quantile, nack_threshold: 0.7}
+  - {name: D+DZ+RPS+RDO, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_calibration: runs/nack_calibration}
+  - {name: D+DZ+RPS+RDO50, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_threshold: 0.5, nack_calibration: runs/nack_calibration}
+  - {name: D+DZ+RPS+RDO200, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo, nack_threshold: 2.0, nack_calibration: runs/nack_calibration}
+  - {name: D+DZ+RPS+RDO-D, scheme: dpcm, p_quant: dz, rdc: true, nack: rdo_d}
 
 losses:
   - {name: bernoulli, p: 0.0, label: no_loss}

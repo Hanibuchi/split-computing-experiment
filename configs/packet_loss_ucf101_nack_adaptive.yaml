@@ -1,20 +1,20 @@
 # =====================================================================
-# scripts/packet_loss_sweep.py 用の設定: ロス率に追従する NACK しきい値（RDC+Q）の確認
+# scripts/packet_loss_sweep.py 用の設定: ロス率に追従する NACK しきい値（D+DZ+RPS+Q）の確認
 #   configs/packet_loss_ucf101_nack.yaml を base として読み、schemes / bits / losses だけを置き換える
 #   （targets・GoP・MTU・クリップ 30 本・シード 3 つなどは nack と同じ）。
 #
 #   ねらい:
-#     RDC+F5 のような固定しきい値（欠けた要素が 5% を超えたら NACK）は、最適な値がロス率に依存する。
-#     ロス率がとても低いと 5% を超えるフレームが無く D+DZ と同じに、とても高いとほぼ全フレームが超えて元の RDC と同じになる。
-#     RDC+Q（nack: quantile）は、損失率 p̂ を推定し続け、落ちたパケット数が二項分布 Bin(k, p̂) の q 分位点を超えたら NACK する。
-#     ロス率が低いと 1 パケットでも NACK（元の RDC）、高いと普通に起きる程度のロスは許容する。
+#     D+DZ+RPS（既定の F5）のような固定しきい値（欠けた要素が 5% を超えたら NACK）は、最適な値がロス率に依存する。
+#     ロス率がとても低いと 5% を超えるフレームが無く D+DZ と同じに、とても高いとほぼ全フレームが超えて D+DZ+RPS+ANY（元の D+DZ+RPS）と同じになる。
+#     D+DZ+RPS+Q（nack: quantile）は、損失率 p̂ を推定し続け、落ちたパケット数が二項分布 Bin(k, p̂) の q 分位点を超えたら NACK する。
+#     ロス率が低いと 1 パケットでも NACK（D+DZ+RPS+ANY と同じ）、高いと普通に起きる程度のロスは許容する。
 #     q = 0.3 / 0.5 / 0.7 を比べ、最適な q がロス率によらず 1 つに決まるか（= ロス率に依存する変数が無くなるか）を確かめる。
 #   損失: 低ロスで F5 が D+DZ と同じになる心配を確かめるため、Bernoulli 0.002 / 0.01 を入れる。
 #     高ロスは 0.05 / 0.1、バーストは Gilbert（L=4）0.05。
 #
 #   実行時間を抑えるため、ビット数は 2 / 4 / 8（BD-rate / BD-agreement は 3 点でも求まる）。
-#   時間のほとんどは RDC 系の方式が占め（損失条件ごとに符号化し直すため）、「RDC 系の方式数 × ビット数 × ロスあり条件の数」に
-#   ほぼ比例する。5 × 3 × 5 = 75 で、nack（RDC 系 19 × 4 × 6 = 456）の約 16%。
+#   時間のほとんどは D+DZ+RPS 系の方式が占め（損失条件ごとに符号化し直すため）、「D+DZ+RPS 系の方式数 × ビット数 × ロスあり条件の数」に
+#   ほぼ比例する。5 × 3 × 5 = 75 で、nack（D+DZ+RPS 系 19 × 4 × 6 = 456）の約 16%。
 #   結果を見るときの注意: ビット数が nack と違うので、BD 値は nack の結果とは直接比べず、この実行の中で比べる。
 #
 #   実行: python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_nack_adaptive.yaml
@@ -29,11 +29,11 @@ experiment_name: packet_loss_ucf101_nack_adaptive
 # 方式は packet_loss_ucf101_nack.yaml に登録したものから選ぶ（定義をそろえるため、名前と設定は nack と同じにする）
 schemes:
   - {name: D+DZ, scheme: dpcm, p_quant: dz}                                                  # BD の基準（NACK なし）
-  - {name: RDC, scheme: dpcm, p_quant: dz, rdc: true, nack: any}                                        # 元の RDC（1 パケットでも落ちたら NACK）
-  - {name: RDC+F5, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.05}  # 固定しきい値（nack の最良）
-  - {name: RDC+Q30, scheme: dpcm, p_quant: dz, rdc: true, nack: quantile, nack_threshold: 0.3}
-  - {name: RDC+Q50, scheme: dpcm, p_quant: dz, rdc: true, nack: quantile, nack_threshold: 0.5}
-  - {name: RDC+Q70, scheme: dpcm, p_quant: dz, rdc: true, nack: quantile, nack_threshold: 0.7}
+  - {name: D+DZ+RPS+ANY, scheme: dpcm, p_quant: dz, rdc: true, nack: any}  # 元の D+DZ+RPS（1 パケットでも落ちたら NACK）
+  - {name: D+DZ+RPS, scheme: dpcm, p_quant: dz, rdc: true}  # 既定の F5（そのフレームで欠けた要素が 5% を超えたら NACK）。固定しきい値（nack の最良）
+  - {name: D+DZ+RPS+Q30, scheme: dpcm, p_quant: dz, rdc: true, nack: quantile, nack_threshold: 0.3}
+  - {name: D+DZ+RPS+Q50, scheme: dpcm, p_quant: dz, rdc: true, nack: quantile, nack_threshold: 0.5}
+  - {name: D+DZ+RPS+Q70, scheme: dpcm, p_quant: dz, rdc: true, nack: quantile, nack_threshold: 0.7}
 
 bits: [2, 4, 8]
 

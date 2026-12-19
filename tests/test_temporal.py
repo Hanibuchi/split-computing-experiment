@@ -238,11 +238,11 @@ def test_streams_must_be_positive():
         TemporalEncoder("dpcm", 4, streams=0)
 
 
-# --- RDC（NACK による参照フレーム選択） ------------------------------------------------
+# --- D+DZ+RPS（NACK による参照フレーム選択） ------------------------------------------------
 
 
 def _run_rdc(feats, lost_frames=(), delay=1, gop=30, streams=1, bits=8, rdc=True):
-    """RDC で符号化・復号する。lost_frames のフレームは全要素を落とし、delay フレーム後に NACK が端末に届く。
+    """D+DZ+RPS で符号化・復号する。lost_frames のフレームは全要素を落とし、delay フレーム後に NACK が端末に届く。
 
     戻り値: (クラウドの復元, 送ったフレームのリスト, 端末が想定した f̂ のリスト, 符号化器)
     """
@@ -262,7 +262,7 @@ def _run_rdc(feats, lost_frames=(), delay=1, gop=30, streams=1, bits=8, rdc=True
 
 
 def test_rdc_without_loss_matches_dpcm():
-    """NACK が来なければ、RDC は通常の DPCM と全く同じ符号化になる。"""
+    """NACK が来なければ、D+DZ+RPS は通常の DPCM と全く同じ符号化になる。"""
     feats = _video(T=24)
     for streams in (1, 2):
         _, rdc, _, _ = _run_rdc(feats, gop=12, streams=streams)
@@ -381,7 +381,7 @@ def test_intra_step_is_default():
 
 
 def test_intra_step_follows_forced_intra():
-    """RDC で P フレームの代わりに I フレームにしたら、以降の P フレームはそのフレームの q を使う。"""
+    """D+DZ+RPS で P フレームの代わりに I フレームにしたら、以降の P フレームはそのフレームの q を使う。"""
     feats = _video(T=8)
     enc = TemporalEncoder("dpcm", 4, 30, "dz", rdc=True, p_step="intra")
     frames = []
@@ -402,13 +402,13 @@ def test_invalid_p_step():
 
 
 def test_sweep_encoding_key_distinguishes_step_settings():
-    """sweep の符号化の使い回しのキーは、clip / p_step / p_step_scale の違いを区別する（RDC・FEC・restorer は区別しない）。"""
+    """sweep の符号化の使い回しのキーは、clip / p_step / p_step_scale の違いを区別する（D+DZ+RPS・FEC・restorer は区別しない）。"""
     from splitcomp.config import TemporalSchemeConfig
 
     sweep = _load_script("packet_loss_sweep")
     base = TemporalSchemeConfig("D+DZ", "dpcm", "dz", p_step="adaptive")
     key = sweep.encoding_key(base, 4)
-    assert sweep.encoding_key(TemporalSchemeConfig("RDC", "dpcm", "dz", rdc=True, p_step="adaptive"), 4) == key
+    assert sweep.encoding_key(TemporalSchemeConfig("D+DZ+RPS", "dpcm", "dz", rdc=True, p_step="adaptive"), 4) == key
     assert sweep.encoding_key(TemporalSchemeConfig("D+DZ+FEC10", "dpcm", "dz", fec=0.1, p_step="adaptive"), 4) == key
     others = [
         TemporalSchemeConfig("D+DZ+Cmax", "dpcm", "dz", clip="max"),
@@ -1086,7 +1086,7 @@ def test_rdc_clip_matches_dpcm_without_loss_and_helps_with_loss():
 
     sweep = _load_script("packet_loss_sweep")
     dz = TemporalSchemeConfig("D+DZ", "dpcm", "dz")
-    rdc = TemporalSchemeConfig("RDC", "dpcm", "dz", rdc=True, feedback_delay=1)
+    rdc = TemporalSchemeConfig("D+DZ+RPS", "dpcm", "dz", rdc=True, feedback_delay=1)
     cfg = PacketLossConfig(schemes=[dz, rdc], bits=[4], gop=15, mtu=60)
     torch.manual_seed(0)
     tail = torch.nn.Sequential(torch.nn.Flatten(), torch.nn.Linear(8 * 7 * 7, 10))
@@ -1122,7 +1122,7 @@ def test_rdc_clip_matches_dpcm_without_loss_and_helps_with_loss():
 
 
 def test_fec_clip_costs_bytes_and_recovers_loss():
-    """sweep の FEC: ロスなしなら D+DZ と精度が同じで送信量だけ増え、ロスありでは残るロスと特徴 MSE が減る。RDC とも組み合わせられる。"""
+    """sweep の FEC: ロスなしなら D+DZ と精度が同じで送信量だけ増え、ロスありでは残るロスと特徴 MSE が減る。D+DZ+RPS とも組み合わせられる。"""
     import numpy as np
 
     from splitcomp.config import LossConfig, PacketLossConfig, TemporalSchemeConfig
@@ -1130,8 +1130,8 @@ def test_fec_clip_costs_bytes_and_recovers_loss():
     sweep = _load_script("packet_loss_sweep")
     dz = TemporalSchemeConfig("D+DZ", "dpcm", "dz")
     fec = TemporalSchemeConfig("D+DZ+FEC25", "dpcm", "dz", fec=0.25)
-    rdc = TemporalSchemeConfig("RDC", "dpcm", "dz", rdc=True)
-    rdc_fec = TemporalSchemeConfig("RDC+FEC", "dpcm", "dz", rdc=True, fec=0.25)
+    rdc = TemporalSchemeConfig("D+DZ+RPS", "dpcm", "dz", rdc=True)
+    rdc_fec = TemporalSchemeConfig("D+DZ+RPS+FEC", "dpcm", "dz", rdc=True, fec=0.25)
     cfg = PacketLossConfig(schemes=[dz, fec], bits=[4], gop=15, mtu=60)
     torch.manual_seed(0)
     tail = torch.nn.Sequential(torch.nn.Flatten(), torch.nn.Linear(8 * 7 * 7, 10))
@@ -1161,7 +1161,7 @@ def test_fec_clip_costs_bytes_and_recovers_loss():
     assert b.residual_lost / b.data_packets < a.residual_lost / a.data_packets
     assert b.mse < a.mse
 
-    # RDC と組み合わせると、FEC で復元できなかったフレームだけ NACK を返す
+    # D+DZ+RPS と組み合わせると、FEC で復元できなかったフレームだけ NACK を返す
     c, d = run(rdc, lossy), run(rdc_fec, lossy)
     assert 0 < c.nacks and d.nacks < c.nacks
     for k, v in vars(run(rdc, no_loss)).items():
@@ -1171,15 +1171,15 @@ def test_fec_clip_costs_bytes_and_recovers_loss():
 
 
 def _parallel_setup():
-    """並列化のテスト用の小さな設定（RDC・FEC・多系列を含む。MTU を小さくして 1 フレームを複数パケットに分ける）。"""
+    """並列化のテスト用の小さな設定（D+DZ+RPS・FEC・多系列を含む。MTU を小さくして 1 フレームを複数パケットに分ける）。"""
     from splitcomp.config import LossConfig, PacketLossConfig, TemporalSchemeConfig
 
     schemes = [
         TemporalSchemeConfig("F+Sym", "fd", "sym"),
         TemporalSchemeConfig("D+DZ", "dpcm", "dz"),
         TemporalSchemeConfig("D+DZ+S2", "dpcm", "dz", streams=2),
-        TemporalSchemeConfig("RDC", "dpcm", "dz", rdc=True, feedback_delay=1),
-        TemporalSchemeConfig("RDC3", "dpcm", "dz", rdc=True, feedback_delay=3),
+        TemporalSchemeConfig("D+DZ+RPS", "dpcm", "dz", rdc=True, feedback_delay=1),
+        TemporalSchemeConfig("D+DZ+RPS3", "dpcm", "dz", rdc=True, feedback_delay=3),
         TemporalSchemeConfig("D+DZ+FEC25", "dpcm", "dz", fec=0.25),
     ]
     losses = [
@@ -1224,7 +1224,7 @@ def _accs_by_tasks(sweep, cfg, conditions, clips, run):
 
 
 def test_run_task_matches_per_condition():
-    """_run_task（tail を全条件まとめて 1 回・RDC のパケット分割キャッシュあり）の結果を足し込むと、
+    """_run_task（tail を全条件まとめて 1 回・D+DZ+RPS のパケット分割キャッシュあり）の結果を足し込むと、
     条件ごとに decode_clip / rdc_clip を呼ぶ以前の版とビット単位で一致する。"""
     from collections import defaultdict
 
@@ -1243,11 +1243,11 @@ def test_run_task_matches_per_condition():
                     else:
                         sweep.decode_clip(encoded, feats, ref_pred, tail, "cpu", cfg, loss_cfg, seed, clip, acc, fec=scheme.fec)
 
-    reused = frozenset({sweep.encoding_key(cfg.schemes[1], b) for b in cfg.bits})  # D+DZ / RDC / FEC は符号化が同じ
+    reused = frozenset({sweep.encoding_key(cfg.schemes[1], b) for b in cfg.bits})  # D+DZ / D+DZ+RPS / FEC は符号化が同じ
     sweep._init_worker(cfg, tail, torch.device("cpu"), {}, conditions, reused_encodings=reused)
     got = _accs_by_tasks(sweep, cfg, conditions, clips, sweep._run_task)
     _assert_accs_equal(got, want)
-    assert sum(a.nacks for k, a in got.items() if "RDC" in k[0]) > 0  # RDC で NACK を受けた後のフレームも通っている
+    assert sum(a.nacks for k, a in got.items() if "D+DZ+RPS" in k[0]) > 0  # D+DZ+RPS で NACK を受けた後のフレームも通っている
 
 
 def test_layout_cache_reuses_identical_indices():
@@ -1479,7 +1479,7 @@ def test_plot_agreement_side_and_bd_summary(tmp_path):
     rows = []
     for split, shift in [("layer2", 0.0), ("layer3", 0.02)]:
         for loss, p in [("no_loss", 0.0), ("bernoulli(p=0.05)", 0.05)]:
-            for scheme, rs, top in [("D+DZ", 1.0, 0.0), ("RDC", 1.1, 0.3 if p else 0.0)]:
+            for scheme, rs, top in [("D+DZ", 1.0, 0.0), ("D+DZ+RPS", 1.1, 0.3 if p else 0.0)]:
                 for bits, r, a in [(2, 10.0, 0.5), (4, 20.0, 0.6), (8, 40.0, 0.62)]:
                     rows.append({"model": "resnet50", "split_point": split, "feature_shape": "8x4x4", "scheme": scheme,
                                  "bits": bits, "loss": loss, "loss_model": "bernoulli", "loss_p": p,
@@ -1488,7 +1488,7 @@ def test_plot_agreement_side_and_bd_summary(tmp_path):
     df["num_elements"] = 128
     bd = plot.bd_table(df)
     lossy = bd[bd.loss_p > 0]
-    assert lossy.bd_rate.isna().all() and (lossy.side == "above").all()  # RDC が全域で上 → BD-rate は空欄
+    assert lossy.bd_rate.isna().all() and (lossy.side == "above").all()  # D+DZ+RPS が全域で上 → BD-rate は空欄
     assert lossy.bd_agreement.notna().all()
     plot.write_bd_summary(bd, tmp_path / "bd_summary.md")
     text = (tmp_path / "bd_summary.md").read_text(encoding="utf-8")

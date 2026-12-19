@@ -4,23 +4,23 @@
 #   （targets・GoP・MTU・クリップ 30 本・シード 3 つなどは nack と同じ）。
 #
 #   前回の nack の結果（runs/packet_loss_ucf101_nack_20898）の要点:
-#     - RDC+F5（そのフレームで欠けた要素が 5% 以下なら許容）が最良。RDC 比で BD-rate −18.5%、BD-agreement +2.4pt（ロスあり平均）
+#     - F5（そのフレームで欠けた要素が 5% 以下なら許容。今の D+DZ+RPS）が最良。D+DZ+RPS+ANY（元の D+DZ+RPS）比で BD-rate −18.5%、BD-agreement +2.4pt（ロスあり平均）
 #     - 欠けた要素の割合で決める方式（F / C / M）が良く、パケット数・推定・I フレームの許容で決める方式（N / E / EB / KI / NI）は劣る
 #     - ただし RN-L1・p=0.1 では、ほぼ全フレームが 5% 以上欠けるので F5 でも 82% のフレームを I フレームで送っていた
 #   そこで、5% より大きいしきい値（F10 / F20）と、参照先が無いときに I フレームにしない NI との組み合わせを比べる。
 #
 #   実行時間を抑えるため、nack から次を減らしている:
-#     schemes: 基準の D+DZ / RDC と候補 5 つだけ（nack は 17 方式）
+#     schemes: 基準の D+DZ / D+DZ+RPS+ANY と候補 5 つだけ（nack は 17 方式）
 #     bits   : 2 / 4 / 8（BD-rate / BD-agreement は 3 点でも求まる。nack は 2 / 4 / 6 / 8）
 #     losses : 差が出にくい Bernoulli 0.01 と Gilbert 0.05 を外す（nack は 7 条件）
-#   時間のほとんどは RDC 系の方式が占める（損失条件ごとに符号化し直すため。D+DZ は 1 回符号化するだけで軽い）。
-#   RDC 系の時間は「RDC 系の方式数 × ビット数 × ロスあり条件の数」にほぼ比例する（ロスあり条件はシード 3 回ずつ、
-#   no_loss は 1 回だけなので、no_loss は数えない）。当時の nack（RDC 系 16 × 4 × 6。今は RDC+Q を足して 19）の約 2 割（6 × 3 × 4）で済む。
+#   時間のほとんどは D+DZ+RPS 系の方式が占める（損失条件ごとに符号化し直すため。D+DZ は 1 回符号化するだけで軽い）。
+#   D+DZ+RPS 系の時間は「D+DZ+RPS 系の方式数 × ビット数 × ロスあり条件の数」にほぼ比例する（ロスあり条件はシード 3 回ずつ、
+#   no_loss は 1 回だけなので、no_loss は数えない）。当時の nack（D+DZ+RPS 系 16 × 4 × 6。今は D+DZ+RPS+Q を足して 19）の約 2 割（6 × 3 × 4）で済む。
 #
 #   結果を見るときの注意:
 #     - 「ロスあり全体」の平均は、4 条件のうち 3 つが高ロス（B0.05 / B0.1 / GE0.1）なので、しきい値の大きい F10 / F20 に
 #       有利になる。最良を決めるときは、低ロスの B0.02 の行も合わせて見る
-#     - ビット数が nack と違う（3 点）ので、BD 値は nack の結果（F5 の RDC 比 −18.5% など）とは直接比べず、この実行の中で比べる
+#     - ビット数が nack と違う（3 点）ので、BD 値は nack の結果（F5 の D+DZ+RPS+ANY 比 −18.5% など）とは直接比べず、この実行の中で比べる
 #     - NI との組み合わせは、nack で NI 単体が D+DZ とほぼ同じ結果だったので、勝つ見込みは薄い（仮説の確認用に入れている）
 #
 #   実行: python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_nack_tune.yaml
@@ -35,12 +35,12 @@ experiment_name: packet_loss_ucf101_nack_tune
 # 方式は packet_loss_ucf101_nack.yaml に登録したものから選ぶ（定義をそろえるため、名前と設定は nack と同じにする）
 schemes:
   - {name: D+DZ, scheme: dpcm, p_quant: dz}                                                  # BD の基準（NACK なし）
-  - {name: RDC, scheme: dpcm, p_quant: dz, rdc: true, nack: any}                                        # 元の RDC（1 パケットでも落ちたら NACK）
-  - {name: RDC+F5, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.05}  # 前回の最良
-  - {name: RDC+F10, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.1}
-  - {name: RDC+F20, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.2}
-  - {name: RDC+F5+NI, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.05, rdc_fallback: ref}
-  - {name: RDC+F10+NI, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.1, rdc_fallback: ref}
+  - {name: D+DZ+RPS+ANY, scheme: dpcm, p_quant: dz, rdc: true, nack: any}  # 元の D+DZ+RPS（1 パケットでも落ちたら NACK）
+  - {name: D+DZ+RPS, scheme: dpcm, p_quant: dz, rdc: true}  # 既定の F5（そのフレームで欠けた要素が 5% を超えたら NACK）。前回の最良
+  - {name: D+DZ+RPS+F10, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.1}
+  - {name: D+DZ+RPS+F20, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.2}
+  - {name: D+DZ+RPS+NI, scheme: dpcm, p_quant: dz, rdc: true, rdc_fallback: ref}
+  - {name: D+DZ+RPS+F10+NI, scheme: dpcm, p_quant: dz, rdc: true, nack: frame, nack_threshold: 0.1, rdc_fallback: ref}
 
 bits: [2, 4, 8]
 

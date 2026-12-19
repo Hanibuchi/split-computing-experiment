@@ -10,15 +10,15 @@ Split Computing on Video Streams," IEEE Access, 2026（パケットロスは同�
 方式に restorer（scripts/train_restorer.py で学習したロス補修 net）を指定すると、クラウド側で欠けた要素を補ってから
 tail に渡す（例: D+DZ+R）。方式に streams: n を指定すると、P フレームが n フレーム前を参照する多系列 DPCM になり、
 ロスの伝搬が n 本の系列のうち 1 本に閉じる（例: D+DZ+S2 / D+DZ+S5）。
-方式に rdc: true を指定すると RDC（Re-anchored Delta Coding。動画符号化の RPS: Reference Picture Selection を応用）になる: クラウドはパケットが落ちたフレームの番号だけを
+方式に rdc: true を指定すると D+DZ+RPS（動画符号化の RPS: Reference Picture Selection を応用）になる: クラウドはパケットが落ちたフレームの番号だけを
 NACK として返し（feedback_delay フレーム後に端末に届く）、端末はクラウド側で壊れていないフレームを参照して符号化する
-（例: RDC / RDC3）。フィードバックは壊れたフレームの番号だけなので、端末→クラウドの送信量は増えない。
-どのフレームを NACK するかは nack（NACK ポリシー。splitcomp.temporal.nack）で選べる: 既定の any は 1 パケットでも落ちたら NACK し、
-keep_i / count / frame / chain / estimate / excess / damage / quantile は少しのロスを許容する（例: RDC+KI / RDC+C5 / RDC+Q50。
+（例: D+DZ+RPS / D+DZ+RPS3）。フィードバックは壊れたフレームの番号だけなので、端末→クラウドの送信量は増えない。
+どのフレームを NACK するかは nack（NACK ポリシー。splitcomp.temporal.nack）で選べる: 元の any は 1 パケットでも落ちたら NACK し、
+keep_i / count / frame / chain / estimate / excess / damage / quantile は少しのロスを許容する（既定は frame でしきい値 5%。どの設定でも D+DZ+RPS はこれで、any は D+DZ+RPS+ANY）（例: D+DZ+RPS+KI / D+DZ+RPS+C5 / D+DZ+RPS+Q50。
 configs/packet_loss_ucf101_nack.yaml）。rdo は精度の得と送信量の損を BD-rate の交換レートで比べて決め、
 scripts/nack_calibrate.py で測った校正値（nack_calibration）を使う（configs/packet_loss_ucf101_nack_rdo.yaml）。
 rdo_d はその校正なし版で、特徴の誤差で得を測り、交換レートも受け取ったフレームからその場で求める。
-rdc_fallback: ref にすると、参照できる無事なフレームが無いときに I フレームにせず通常の参照先を参照する（例: RDC+NI）。
+rdc_fallback: ref にすると、参照できる無事なフレームが無いときに I フレームにせず通常の参照先を参照する（例: D+DZ+RPS+NI）。
 方式に sync: true を指定すると SDC（Synchronized Delta Coding。動画符号化のエラートラッキングを応用）になる: クラウドは
 パケットが落ちたフレームについて落ちたパケットのビット列を返し（feedback_delay フレーム後に端末に届く）、端末はクラウドの復号を
 再現して、クラウドが実際に持つ f̂ との差分で P フレームを送る（例: SDC / SDC3。configs/packet_loss_ucf101_sdc.yaml）。
@@ -33,8 +33,8 @@ bits の代わりに方式の qp の一覧でループし、results.csv の qp �
 
 端末側の符号化（I/P の判定・差分の計算・量子化・エントロピー・パケット分割）はロスによらないので、
 クリップごとに (方式, ビット数) ごとに 1 回だけ行い、その結果を全ての損失条件・シードで使い回す。
-ただし RDC・SDC は端末の符号化がフィードバック（= ロス）に依存するので、条件ごとに符号化と復号を交互に行う（:func:`rdc_clip`・:func:`_sync_recon`）。
-RDC でフィードバックによって符号化し直したフレームのパケット分割は、量子化インデックスが同じなら損失条件をまたいで使い回す。
+ただし D+DZ+RPS・SDC は端末の符号化がフィードバック（= ロス）に依存するので、条件ごとに符号化と復号を交互に行う（:func:`rdc_clip`・:func:`_sync_recon`）。
+D+DZ+RPS でフィードバックによって符号化し直したフレームのパケット分割は、量子化インデックスが同じなら損失条件をまたいで使い回す。
 
 並列化: 1 クリップの (方式, ビット数) 1 組を 1 タスクとして、ワーカープロセス（--workers。既定はジョブに割り当てられた
 コア数 = os.sched_getaffinity）で並列に処理する（:func:`_run_task`）。各ワーカーは torch を 1 スレッドで動かし、
@@ -63,20 +63,20 @@ tail のデバイスが cpu 以外（cuda / mps）のときと --workers 1 の�
     python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101.yaml data.kwargs.num_clips=2 'seeds=[0]'
 
     # 新手法を試す段階: 条件を減らしたお試し設定（2 モデル・単純 Gilbert のみ）。--scheme で方式も絞れる
-    python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.yaml --scheme D+DZ --scheme RDC
+    python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.yaml --scheme D+DZ --scheme D+DZ+RPS
 
     # 多系列 DPCM（2 系列・5 系列）を通常の D+DZ と比べる
     python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.yaml --scheme D+DZ --scheme D+DZ+S2 --scheme D+DZ+S5
 
-    # RDC（フィードバック遅延 1 / 3 フレーム）を通常の D+DZ と比べる
-    python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.yaml --scheme D+DZ --scheme RDC --scheme RDC3
+    # D+DZ+RPS（フィードバック遅延 1 / 3 フレーム）を通常の D+DZ と比べる
+    python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.yaml --scheme D+DZ --scheme D+DZ+RPS --scheme D+DZ+RPS3
 
     # モデルごとに別々に実行する（時間制限のある計算機向け）。結果は scripts/merge_results.py でまとめる
     python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101.yaml --list-targets
     python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101.yaml --target resnet50
 
-    # GoP 短縮・ARQ・H.264 を RDC と比べる
-    python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.yaml --scheme D+DZ --scheme RDC --scheme D+DZ+G10 --scheme D+DZ+ARQ1 --scheme D+DZ+ARQ --scheme H264
+    # GoP 短縮・ARQ・H.264 を D+DZ+RPS と比べる
+    python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.yaml --scheme D+DZ --scheme D+DZ+RPS --scheme D+DZ+G10 --scheme D+DZ+ARQ1 --scheme D+DZ+ARQ --scheme H264
 
     # FEC（パリティ 10% / 25%）を通常の D+DZ と比べる
     python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_quick.yaml --scheme D+DZ --scheme D+DZ+FEC10 --scheme D+DZ+FEC25
@@ -101,6 +101,7 @@ import math
 import multiprocessing
 import os
 import pickle
+import re
 import statistics
 import time
 from collections import Counter, defaultdict, deque
@@ -159,11 +160,11 @@ class _Accumulator:
         self.packets = 0
         self.bytes = 0
         self.entropy = 0.0
-        #: RDC: クラウドが返した NACK の数（フィードバックの量）
+        #: D+DZ+RPS: クラウドが返した NACK の数（フィードバックの量）
         self.nacks = 0
-        #: フィードバックのバイト数（RDC の NACK は 1 つ 4 バイト、SDC のロス報告はヘッダ + パケット数ビット。ARQ の再送要求は数えない）
+        #: フィードバックのバイト数（D+DZ+RPS の NACK は 1 つ 4 バイト、SDC のロス報告はヘッダ + パケット数ビット。ARQ の再送要求は数えない）
         self.feedback_bytes = 0
-        #: RDC: 参照できる無事なフレームが無く I フレームにした回数
+        #: D+DZ+RPS: 参照できる無事なフレームが無く I フレームにした回数
         self.forced_intra = 0
         #: FEC: 送ったパリティのパケット数
         self.parity_packets = 0
@@ -468,7 +469,7 @@ def _rdc_recon(
     layout_cache: dict | None = None,
     nack_params=None,
 ):
-    """RDC で 1 クリップを符号化・ロス・復号し、(復元した特徴, フレームごとのエントロピーの list) を返す（:func:`rdc_clip` の本体）。
+    """D+DZ+RPS で 1 クリップを符号化・ロス・復号し、(復元した特徴, フレームごとのエントロピーの list) を返す（:func:`rdc_clip` の本体）。
 
     nack_params は nack: rdo の校正値（この target・ビット数の RdoParams）。
     """
@@ -495,7 +496,7 @@ def _rdc_recon(
         lost = _transmit(layout, loss, scheme.fec, acc, frame, bits, scheme.arq)
         mask = received_mask(lost, layout.assign) if lost.any() else None
         recon[t] = dec.decode(frame, mask)
-        # クラウドが NACK を返すかどうかは NACK ポリシーで決める（any なら 1 パケットでも落ちたら。元の RDC）
+        # クラウドが NACK を返すかどうかは NACK ポリシーで決める（any なら 1 パケットでも落ちたら。D+DZ+RPS+ANY）
         report = FrameReport(t, frame.kind, frame.ref, layout.num_packets, int(lost.sum()))
         if mask is not None:
             report.lost_frac = 1.0 - mask.float().mean().item()
@@ -583,7 +584,7 @@ def _set_gap_rate(report: FrameReport, frame, recon, t: int, enc, bits: int) -> 
     report.gap_rate = gap_rate
 
 
-#: RDC の NACK 1 つのバイト数（壊れたフレームの番号 u32）
+#: D+DZ+RPS の NACK 1 つのバイト数（壊れたフレームの番号 u32）
 RDC_NACK_BYTES = 4
 #: SDC のロス報告 1 つのヘッダのバイト数（フレーム番号 u32 + パケット数 u16）。本体はパケット数ビットのビット列
 SYNC_REPORT_HEADER = 6
@@ -645,10 +646,10 @@ def rdc_clip(
     layout_cache: dict | None = None,
     nack_params=None,
 ) -> None:
-    """RDC で 1 クリップを符号化・ロス・復号し、tail を通して acc に加算する（端末とクラウドを 1 フレームずつ交互に動かす閉ループ）。
+    """D+DZ+RPS で 1 クリップを符号化・ロス・復号し、tail を通して acc に加算する（端末とクラウドを 1 フレームずつ交互に動かす閉ループ）。
 
     フレーム t のロスを NACK ポリシー（scheme.nack。:mod:`splitcomp.temporal.nack`）が NACK に値すると判断すると、クラウドは t の NACK を返し、
-    端末はフレーム t + feedback_delay を符号化する前に受け取る（元の RDC = nack: any は、パケットが 1 つでも落ちたら NACK）。
+    端末はフレーム t + feedback_delay を符号化する前に受け取る（D+DZ+RPS+ANY = nack: any は、パケットが 1 つでも落ちたら NACK）。
     フィードバック路ではロスは起きないとする。損失の乱数の使い方は :func:`decode_clip` と同じ（クリップとシードで決まり、
     フレームごとに drop を 1 回呼ぶ）なので、パケット数が同じ間は同じロスのパターンになる。
 
@@ -707,7 +708,7 @@ def _run_task(clip: int, scheme_index: int, bits: int, feats, ref_pred) -> list[
 
     codec（H.264）の方式では bits の位置に QP が入る。
 
-    符号化（損失条件によらないので 1 回）→ 条件ごとの復号（RDC は符号化と復号を交互に行う閉ループ）→ tail（全条件まとめて 1 回）。
+    符号化（損失条件によらないので 1 回）→ 条件ごとの復号（D+DZ+RPS は符号化と復号を交互に行う閉ループ）→ tail（全条件まとめて 1 回）。
     """
     w = _WORKER
     cfg = w["cfg"]
@@ -728,7 +729,7 @@ def _run_task(clip: int, scheme_index: int, bits: int, feats, ref_pred) -> list[
     if enc_key in w["reused_encodings"]:
         encodings[enc_key] = encoded
 
-    # RDC で NACK を受けた後のフレームのパケット分割を、損失条件の間で使い回す
+    # D+DZ+RPS で NACK を受けた後のフレームのパケット分割を、損失条件の間で使い回す
     # （SDC は報告を受けた後の量子化インデックスが損失条件ごとに違い、ほとんど当たらないので使わない）
     layout_cache = {} if scheme.rdc else None
     parts = []
@@ -825,7 +826,7 @@ def select_schemes(schemes: list, names: list[str] | None) -> list:
     """
     if not names:
         return list(schemes)
-    names = [upgrade_legacy_rdc_name(n) for n in names]  # 旧名（D+DZ+RPS / D+DZ+PRS など）で指定しても受け付ける
+    names = [upgrade_legacy_rdc_name(n) for n in names]  # 旧名（RDC / RDC3 / RDC+F5 などや D+DZ+PRS）で指定しても受け付ける
     known = {s.name for s in schemes}
     unknown = [n for n in names if n not in known]
     if unknown:
@@ -897,7 +898,7 @@ def finished_targets(run_dir: Path, cfg: PacketLossConfig) -> set[str]:
 def prune_unfinished(run_dir: Path, done: set[str]) -> None:
     """results / gop_curve の jsonl から、終わっていない target の行と壊れた行を取り除く（やり直す分の重複を防ぐ）。
 
-    旧名（rps / prs 列・D+DZ+RPS / D+DZ+PRS など）の行は、ここで RDC の名前に読み替える（再開後の行と名前をそろえるため）。
+    旧名（RDC / RDC3 / RDC+F5 などや D+DZ+PRS、rps / prs 列）の行は、ここで D+DZ+RPS の名前に読み替える（再開後の行と名前をそろえるため）。
     """
     for name in ("results", "gop_curve"):
         path = run_dir / f"{name}.jsonl"
@@ -944,7 +945,7 @@ def load_checkpoint(run_dir: Path, target, num_clips: int, gop: int) -> tuple[in
     for key, fields in state["accs"].items():
         acc = _Accumulator(gop)
         vars(acc).update(fields)
-        # キーは (方式名, ビット数, 損失条件, シード)。旧名の方式名（D+DZ+RPS / D+DZ+PRS など）は RDC の名前に読み替える
+        # キーは (方式名, ビット数, 損失条件, シード)。旧名の方式名（RDC / RDC3 / RDC+F5 などや D+DZ+PRS）は D+DZ+RPS の名前に読み替える
         accs[(upgrade_legacy_rdc_name(key[0]), *key[1:])] = acc
     return state["next_clip"], state["shape"], accs
 
@@ -952,7 +953,7 @@ def load_checkpoint(run_dir: Path, target, num_clips: int, gop: int) -> tuple[in
 def validate_schemes(cfg: PacketLossConfig) -> None:
     """方式の設定を確かめる。おかしければ SystemExit。"""
     dup = sorted({s.name for s in cfg.schemes if [t.name for t in cfg.schemes].count(s.name) > 1})
-    if dup:  # 集計のキーが方式名なので、同じ名前があると結果が混ざる（旧名 RPS / PRS の読み替えで重なった場合も含む）
+    if dup:  # 集計のキーが方式名なので、同じ名前があると結果が混ざる（旧名 RDC 系・D+DZ+PRS の読み替えで重なった場合も含む）
         raise SystemExit(f"方式名が重複しています: {dup}")
     for s in cfg.schemes:
         if s.sync and (s.scheme != "dpcm" or s.rdc or s.restorer or s.arq or s.codec):
@@ -964,12 +965,22 @@ def validate_schemes(cfg: PacketLossConfig) -> None:
             raise SystemExit(f"方式 {s.name}: rdc は fd 以外で、feedback_delay は 1 以上にしてください")
         if s.nack not in NACK_POLICIES:
             raise SystemExit(f"方式 {s.name}: 未知の nack です: {s.nack!r}（使えるもの: {NACK_POLICIES}）")
+        # 名前と中身をそろえる: D+DZ+RPS / D+DZ+RPS<d> は既定の F5（frame、しきい値 5%、rdc_fallback: intra）、+ANY の付く方式は any
+        if re.fullmatch(r"D\+DZ\+RPS\d*", s.name):
+            threshold = s.nack_threshold if s.nack_threshold is not None else DEFAULT_THRESHOLDS.get(s.nack)
+            if not (s.rdc and s.nack == "frame" and threshold == 0.05 and s.rdc_fallback == "intra"):
+                raise SystemExit(f"方式 {s.name}: D+DZ+RPS は rdc: true で既定の F5（nack: frame・しきい値 0.05・rdc_fallback: intra）にしてください。"
+                                 f"ほかの NACK ポリシーには D+DZ+RPS+ANY（nack: any）や D+DZ+RPS+F10 などの名前を付けます")
+        if s.name.startswith("D+DZ+RPS") and "+ANY" in s.name and s.nack != "any":
+            raise SystemExit(f"方式 {s.name}: +ANY の付く方式は nack: any にしてください（今は {s.nack!r}）")
         if s.rdc_fallback not in ("intra", "ref"):
             raise SystemExit(f"方式 {s.name}: rdc_fallback は intra / ref のどちらかにしてください: {s.rdc_fallback!r}")
         # nack_window: 3 は以前の既定値で、以前の実行フォルダの config.yaml には全方式に入っている（--resume で読めるよう許す）
         window_set = s.nack_window not in ("default", 3)
-        if not s.rdc and (s.nack != "any" or s.nack_threshold is not None or s.rdc_fallback != "intra" or window_set):
-            raise SystemExit(f"方式 {s.name}: nack / nack_threshold / nack_window / rdc_fallback は rdc: true の方式でだけ指定できます")
+        # rdc でない方式の nack は使わないので、値は問わない（以前の実行フォルダの config.yaml には、その頃の既定値 any / frame が
+        # 全方式に入っている。既定をまた変えても --resume で読めるように）
+        if not s.rdc and (s.nack_threshold is not None or s.rdc_fallback != "intra" or window_set):
+            raise SystemExit(f"方式 {s.name}: nack_threshold / nack_window / rdc_fallback は rdc: true の方式でだけ指定できます")
         if s.nack_window not in (None, "default") and (not isinstance(s.nack_window, int) or s.nack_window < 1):
             raise SystemExit(f"方式 {s.name}: nack_window は 1 以上の整数か null にしてください: {s.nack_window}")
         if window_set and s.nack not in ESTIMATING:
@@ -1006,7 +1017,7 @@ def validate_schemes(cfg: PacketLossConfig) -> None:
         if s.arq < -1:
             raise SystemExit(f"方式 {s.name}: arq（再送の最大回数）は 0 以上か、無制限の -1 にしてください: {s.arq}")
         if s.arq and (s.fec or s.rdc):
-            # rdc と併用すると、nacks_per_frame に再送の要求と RDC の NACK が混ざるので禁止する
+            # rdc と併用すると、nacks_per_frame に再送の要求と D+DZ+RPS の NACK が混ざるので禁止する
             raise SystemExit(f"方式 {s.name}: arq は fec / rdc と併用できません")
         if s.arq < 0 and any(l.p >= 1 for l in cfg.losses):
             raise SystemExit(f"方式 {s.name}: 損失率 1 の条件があると、arq: -1（全て届くまで再送）が終わりません")
@@ -1164,7 +1175,7 @@ def main() -> None:
             print(f"警告: {name} の補修 net は評価と違う条件で学習されています（項目: (学習, 評価)）: {diff}")
 
     # 複数の方式で同じになる符号化（方式, P の量子化, 系列数, ビット数）。1 プロセスで動かすときは、クリップごとに 1 回だけ符号化して
-    # 使い回す（RDC も、NACK を受けるまではフィードバックなしと同じ符号化なので、その分を使い回す）
+    # 使い回す（D+DZ+RPS も、NACK を受けるまではフィードバックなしと同じ符号化なので、その分を使い回す）
     enc_count = Counter(encoding_key(s, b) for s in cfg.schemes for b in scheme_rates(cfg, s))
     reused_encodings = frozenset(key for key, n in enc_count.items() if n > 1)
 
@@ -1180,7 +1191,7 @@ def main() -> None:
     # 1 クリップのタスク = (方式の番号, ビット数)。結果はこの順（以前の版のループの順）に足し込む
     # codec（H.264）の方式は、ビット数の代わりに方式の QP の一覧でループする
     tasks = [(si, bits) for si in range(len(cfg.schemes)) for bits in scheme_rates(cfg, cfg.schemes[si])]
-    # 投入は重い RDC・SDC（損失条件ごとに符号化し直す）から先にする（待ち時間を減らすため。結果の順には影響しない）
+    # 投入は重い D+DZ+RPS・SDC（損失条件ごとに符号化し直す）から先にする（待ち時間を減らすため。結果の順には影響しない）
     submit_order = sorted(range(len(tasks)), key=lambda i: not (cfg.schemes[tasks[i][0]].rdc or cfg.schemes[tasks[i][0]].sync))
 
     with ResultWriter(run_dir) as writer, ResultWriter(run_dir, "gop_curve") as curve_writer:
@@ -1297,10 +1308,10 @@ def _summarize(cfg: PacketLossConfig, target, shape, accs) -> tuple[list[dict], 
                 "qp": bits if sc.codec else None,  # codec（H.264）の方式の QP（それ以外は空欄）
                 "codec": sc.codec,  # 中間特徴を送るのに使った動画コーデック（空欄 = 本基盤の量子化と算術符号化）
                 "streams": sc.streams if not sc.codec else None,  # 多系列 DPCM の系列数（1 = 通常）
-                "rdc": sc.rdc,  # NACK による参照フレーム選択（RDC）
+                "rdc": sc.rdc,  # NACK による参照フレーム選択（D+DZ+RPS）
                 "sync": sc.sync,  # ロス報告でクラウドの f̂ に合わせる差分符号化（SDC）
                 "feedback_delay": sc.feedback_delay if sc.rdc or sc.sync else None,  # NACK・ロス報告が届くまでのフレーム数
-                "nack": sc.nack if sc.rdc else None,  # RDC の NACK ポリシー（any = 1 パケットでも落ちたら NACK）
+                "nack": sc.nack if sc.rdc else None,  # D+DZ+RPS の NACK ポリシー（any = 1 パケットでも落ちたら NACK）
                 # NACK ポリシーのしきい値（設定で省いたときはポリシーの既定値。しきい値を使わないポリシーは空欄）
                 "nack_threshold": (sc.nack_threshold if sc.nack_threshold is not None else DEFAULT_THRESHOLDS.get(sc.nack)) if sc.rdc else None,
                 # 損失率を推定するフレーム数（空欄は推定しないポリシーか、全フレームで推定し続ける）
@@ -1332,10 +1343,10 @@ def _summarize(cfg: PacketLossConfig, target, shape, accs) -> tuple[list[dict], 
                 "packets_per_frame": sum(a.packets for a in group) / frames,
                 "bytes_per_frame": sum(a.bytes for a in group) / frames,
                 "entropy_bpe": sum(a.entropy for a in group) / frames,
-                # RDC のフィードバック: 1 フレームあたりの NACK 数（NACK 1 つ = 壊れたフレームの番号 u32）と強制 I フレーム数
+                # D+DZ+RPS のフィードバック: 1 フレームあたりの NACK 数（NACK 1 つ = 壊れたフレームの番号 u32）と強制 I フレーム数
                 "nacks_per_frame": sum(a.nacks for a in group) / frames,
                 "forced_intra_per_frame": sum(a.forced_intra for a in group) / frames,
-                # フィードバックの 1 フレームあたりのバイト数（RDC の NACK は 4 バイト、SDC のロス報告はヘッダ + パケット数ビット。
+                # フィードバックの 1 フレームあたりのバイト数（D+DZ+RPS の NACK は 4 バイト、SDC のロス報告はヘッダ + パケット数ビット。
                 # ARQ の再送要求は数えない）
                 "feedback_bytes_per_frame": sum(a.feedback_bytes for a in group) / frames,
                 # FEC: 1 フレームあたりのパリティのパケット数と、FEC で復元した後のデータパケットの損失率

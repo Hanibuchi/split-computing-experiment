@@ -27,7 +27,7 @@ TABLES = ("results", "gop_curve")
 def read_rows(run_dir: Path, name: str) -> list[dict]:
     """run_dir の <name>.jsonl（無ければ <name>.csv）を読む。どちらも無ければ空。
 
-    旧名（rps / prs 列・D+DZ+RPS / D+DZ+PRS など）の行は RDC の名前に読み替える（新旧の実行をまとめても列と方式名がそろうように）。
+    旧名（RDC / RDC3 / RDC+F5 などや D+DZ+PRS、rps / prs 列）の行は D+DZ+RPS の名前に読み替える（新旧の実行をまとめても列と方式名がそろうように）。
     """
     jsonl, csv_path = run_dir / f"{name}.jsonl", run_dir / f"{name}.csv"
     if jsonl.exists():

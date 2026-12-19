@@ -1,4 +1,4 @@
-"""RDC の NACK ポリシー（splitcomp.temporal.nack）と、参照先が無いときの端末の振る舞い（rdc_fallback）のテスト。"""
+"""D+DZ+RPS の NACK ポリシー（splitcomp.temporal.nack）と、参照先が無いときの端末の振る舞い（rdc_fallback）のテスト。"""
 
 import importlib.util
 import math
@@ -29,10 +29,10 @@ def _load_sweep():
 
 
 def test_any_nacks_every_lossy_frame():
-    """any（元の RDC）は落ちたフレームすべてに NACK を返す。参照先が NACK 済みでも省かない。"""
+    """any（D+DZ+RPS+ANY）は落ちたフレームすべてに NACK を返す。参照先が NACK 済みでも省かない。"""
     p = build_nack_policy("any")
     assert p.should_nack(_report(0, "I", lost=1))
-    assert p.should_nack(_report(1, lost=1))  # 参照先 0 は NACK 済みだが、元の RDC と同じく返す
+    assert p.should_nack(_report(1, lost=1))  # 参照先 0 は NACK 済みだが、D+DZ+RPS+ANY と同じく返す
     assert not p.should_nack(_report(2))
 
 
@@ -125,7 +125,7 @@ def test_binomial_quantile():
 
 
 def test_quantile_follows_loss_rate():
-    """ロス率が低いと 1 パケットでも NACK（元の RDC）、高いと普通の程度のロスは許容し、それより多いと NACK する。"""
+    """ロス率が低いと 1 パケットでも NACK（D+DZ+RPS+ANY と同じ）、高いと普通の程度のロスは許容し、それより多いと NACK する。"""
     low = build_nack_policy("quantile", 0.5)
     assert low.window is None  # 既定は全フレームで推定し続ける
     assert not low.should_nack(_report(0, "I", k=100, lost=1))  # 最初のフレームは I を許容（keep_i と同じ）
@@ -221,7 +221,7 @@ def _run(sweep, feats, p=0.05, **scheme):
 
 
 def test_rdc_recon_with_policies():
-    """any は落ちたフレームの数だけ NACK する（元の RDC）。keep_i / rdc_fallback: ref は I フレームへの逃げが起きない。"""
+    """any は落ちたフレームの数だけ NACK する（D+DZ+RPS+ANY）。keep_i / rdc_fallback: ref は I フレームへの逃げが起きない。"""
     sweep = _load_sweep()
     torch.manual_seed(0)
     base = torch.randn(64, 28, 28)
@@ -230,26 +230,30 @@ def test_rdc_recon_with_policies():
     assert plain.nacks == 0 and plain.forced_intra == 0
     for nack in ("any", "keep_i", "count", "frame", "chain", "estimate", "excess", "damage", "quantile"):  # rdo は校正値が要るので別に確かめる
         assert _run(sweep, feats, p=0.0, nack=nack).bytes == plain.bytes  # ロスなしではどれも同じ
-    lossy = _run(sweep, feats)
+    lossy = _run(sweep, feats, nack="any")
     assert lossy.nacks > 0 and lossy.forced_intra > 0
     assert _run(sweep, feats, nack="keep_i").forced_intra == 0
-    assert _run(sweep, feats, rdc_fallback="ref").forced_intra == 0
+    assert _run(sweep, feats, nack="any", rdc_fallback="ref").forced_intra == 0
     assert _run(sweep, feats, nack="count", nack_threshold=100).nacks == 0  # 全て許容 → NACK なし
 
 
 def test_nack_config():
-    """検証用の設定（configs/packet_loss_ucf101_nack.yaml）: D+DZ を基準に、RDC と RDC+… の全手法を比べる。"""
+    """検証用の設定（configs/packet_loss_ucf101_nack.yaml）: D+DZ を基準に、D+DZ+RPS と D+DZ+RPS+… の全手法を比べる。"""
     from splitcomp.config import load_config
     from splitcomp.temporal import NACK_POLICIES
 
     cfg = load_config(PacketLossConfig, Path(__file__).resolve().parents[1] / "configs" / "packet_loss_ucf101_nack.yaml")
     names = [s.name for s in cfg.schemes]
-    assert names[:2] == ["D+DZ", "RDC"] and all(n.startswith("RDC+") for n in names[2:])
+    assert names[:3] == ["D+DZ", "D+DZ+RPS", "D+DZ+RPS+ANY"] and all(n.startswith("D+DZ+RPS+") for n in names[2:])
     assert cfg.bits == [2, 4, 6, 8] and len(cfg.targets) == 4
     rdcs = [s for s in cfg.schemes if s.rdc]
     assert {s.nack for s in rdcs} == set(NACK_POLICIES)  # 全ポリシーを含む
     assert all(s.feedback_delay == 1 for s in rdcs)
-    assert [s.name for s in rdcs if s.rdc_fallback == "ref"] == ["RDC+NI", "RDC+F5+NI", "RDC+F10+NI"]
+    assert [s.name for s in rdcs if s.rdc_fallback == "ref"] == ["D+DZ+RPS+ANY+NI", "D+DZ+RPS+NI", "D+DZ+RPS+F10+NI"]
+    # +ANY の付く方式は nack: any（既定は F5 なので、書かないと D+DZ+RPS / D+DZ+RPS+NI と同じになってしまう）
+    assert {s.name: s.nack for s in rdcs if "ANY" in s.name} == {"D+DZ+RPS+ANY": "any", "D+DZ+RPS+ANY+NI": "any"}
+    assert {s.name: (s.nack, s.nack_threshold) for s in rdcs if s.name in ("D+DZ+RPS", "D+DZ+RPS+NI")} == {
+        "D+DZ+RPS": ("frame", None), "D+DZ+RPS+NI": ("frame", None)}  # 既定の F5
     for s in rdcs:  # 設定の値で実際に作れる（rdo は校正値の代わりに仮の値で）
         build_nack_policy(s.nack, s.nack_threshold, s.nack_window, params=_rdo_params() if s.nack == "rdo" else None)
 
@@ -273,7 +277,7 @@ def test_estimate_damage_intra():
 
 
 def test_plot_rdc_policies(tmp_path):
-    """packet_loss_plot の RDC 系の比較: 総合表に最良の太字・件数・「ロスあり全体」が出る。RDC 系が 1 つなら出さない。"""
+    """packet_loss_plot の D+DZ+RPS 系の比較: 総合表に最良の太字・件数・「ロスあり全体」が出る。D+DZ+RPS 系が 1 つなら出さない。"""
     import pandas as pd
 
     path = Path(__file__).resolve().parents[1] / "scripts" / "packet_loss_plot.py"
@@ -282,21 +286,21 @@ def test_plot_rdc_policies(tmp_path):
     spec.loader.exec_module(plot)
     rows = []
     for loss, model_name, p in [("no_loss", "bernoulli", 0.0), ("bernoulli(p=0.05)", "bernoulli", 0.05)]:
-        for scheme, rdc, scale in [("D+DZ", False, 1.0), ("RDC", True, 2.0), ("RDC+KI", True, 1.2)]:
+        for scheme, rdc, scale in [("D+DZ", False, 1.0), ("D+DZ+RPS", True, 2.0), ("D+DZ+RPS+KI", True, 1.2)]:
             for bits, r, a in [(2, 10.0, 0.5), (4, 20.0, 0.7), (8, 40.0, 0.8)]:
                 s = scale if p > 0 else 1.0
                 rows.append({"model": "resnet50", "split_point": "layer1", "scheme": scheme, "rdc": rdc, "bits": bits,
                              "loss": loss, "loss_model": model_name, "loss_p": p, "rate_kb_per_frame": r * s,
                              "agreement": a, "forced_intra_per_frame": 0.0, "nacks_per_frame": 0.0})
     df = plot.label_conditions(pd.DataFrame(rows))
-    assert plot.rdc_schemes(df) == ["RDC", "RDC+KI"]
+    assert plot.rdc_schemes(df) == ["D+DZ+RPS", "D+DZ+RPS+KI"]
     assert plot.loss_order(df) == ["no_loss", "bernoulli(p=0.05)"]
     out = tmp_path / "rdc_policies.md"
     assert plot.write_rdc_policies(df, out, bits=4)
     text = out.read_text()
-    assert "**+20.0** (1/1)" in text  # RDC+KI の BD-rate（1.2 倍）が最良
+    assert "**+20.0** (1/1)" in text  # D+DZ+RPS+KI の BD-rate（1.2 倍）が最良
     assert "ロスあり全体" in text and "## 4 bit での詳細" in text
-    assert not plot.write_rdc_policies(df[df.scheme != "RDC+KI"], tmp_path / "none.md", bits=4)
+    assert not plot.write_rdc_policies(df[df.scheme != "D+DZ+RPS+KI"], tmp_path / "none.md", bits=4)
 
 
 def test_nack_sub_configs_use_registered_schemes():
@@ -326,19 +330,19 @@ def test_nack_tune_config():
     configs = Path(__file__).resolve().parents[1] / "configs"
     cfg = load_config(PacketLossConfig, configs / "packet_loss_ucf101_nack_tune.yaml")
     base = load_config(PacketLossConfig, configs / "packet_loss_ucf101_nack.yaml")
-    assert [s.name for s in cfg.schemes] == ["D+DZ", "RDC", "RDC+F5", "RDC+F10", "RDC+F20", "RDC+F5+NI", "RDC+F10+NI"]
+    assert [s.name for s in cfg.schemes] == ["D+DZ", "D+DZ+RPS+ANY", "D+DZ+RPS", "D+DZ+RPS+F10", "D+DZ+RPS+F20", "D+DZ+RPS+NI", "D+DZ+RPS+F10+NI"]
     assert cfg.bits == [2, 4, 8] and len(cfg.losses) == 5 and sum(l.p == 0 for l in cfg.losses) == 1
     assert cfg.targets == base.targets and cfg.seeds == base.seeds
 
 
 def test_nack_adaptive_config():
-    """packet_loss_ucf101_nack_adaptive.yaml: RDC+Q30 / Q50 / Q70 を固定しきい値（F5）・元の RDC と比べる。低ロス 0.002 を含む。"""
+    """packet_loss_ucf101_nack_adaptive.yaml: D+DZ+RPS+Q30 / Q50 / Q70 を固定しきい値（既定の F5 = D+DZ+RPS）・D+DZ+RPS+ANY と比べる。低ロス 0.002 を含む。"""
     from splitcomp.config import load_config
 
     configs = Path(__file__).resolve().parents[1] / "configs"
     cfg = load_config(PacketLossConfig, configs / "packet_loss_ucf101_nack_adaptive.yaml")
     base = load_config(PacketLossConfig, configs / "packet_loss_ucf101_nack.yaml")
-    assert [s.name for s in cfg.schemes] == ["D+DZ", "RDC", "RDC+F5", "RDC+Q30", "RDC+Q50", "RDC+Q70"]
+    assert [s.name for s in cfg.schemes] == ["D+DZ", "D+DZ+RPS+ANY", "D+DZ+RPS", "D+DZ+RPS+Q30", "D+DZ+RPS+Q50", "D+DZ+RPS+Q70"]
     assert [s.nack_threshold for s in cfg.schemes if s.nack == "quantile"] == [0.3, 0.5, 0.7]
     assert cfg.bits == [2, 4, 8] and min(l.p for l in cfg.losses if l.p > 0) == 0.002
     assert cfg.targets == base.targets and cfg.seeds == base.seeds
@@ -348,7 +352,7 @@ def test_nack_adaptive_config():
 
 
 def test_resume_reads_old_runs_as_original_rdc(tmp_path):
-    """nack の無い古い config.yaml を再開すると、RDC は nack: any（元の RDC）として読む。nack があればそのまま。"""
+    """nack の無い古い config.yaml を再開すると、当時の既定どおり nack: any として読む（方式名も D+DZ+RPS+ANY になる）。nack があればそのまま。"""
     import yaml
 
     sweep = _load_sweep()
@@ -358,7 +362,7 @@ def test_resume_reads_old_runs_as_original_rdc(tmp_path):
                         "nack_threshold": 0.05}], "shuffle": True}
     (tmp_path / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
     loaded = sweep.resume_config(tmp_path, [])
-    assert [s.nack for s in loaded.schemes] == ["any", "any", "frame"]
+    assert [(s.name, s.nack) for s in loaded.schemes] == [("D+DZ", "any"), ("D+DZ+RPS+ANY", "any"), ("D+DZ+RPS", "frame")]
 
 
 # --- rdo（RD 最適化の NACK ポリシー） --------------------------------------------------------
@@ -567,13 +571,13 @@ def test_calibrate_helpers(monkeypatch):
 
 
 def test_nack_rdo_config():
-    """packet_loss_ucf101_nack_rdo.yaml: RDC+RDO（倍率 0.5 / 1 / 2）を固定しきい値（F5 / F10）・元の RDC と比べる。"""
+    """packet_loss_ucf101_nack_rdo.yaml: D+DZ+RPS+RDO（倍率 0.5 / 1 / 2）を固定しきい値（既定の F5 = D+DZ+RPS / F10）・D+DZ+RPS+ANY と比べる。"""
     from splitcomp.config import load_config
 
     configs = Path(__file__).resolve().parents[1] / "configs"
     cfg = load_config(PacketLossConfig, configs / "packet_loss_ucf101_nack_rdo.yaml")
     base = load_config(PacketLossConfig, configs / "packet_loss_ucf101_nack.yaml")
-    assert [s.name for s in cfg.schemes] == ["D+DZ", "RDC", "RDC+F5", "RDC+F10", "RDC+RDO", "RDC+RDO50", "RDC+RDO200", "RDC+RDO-D"]
+    assert [s.name for s in cfg.schemes] == ["D+DZ", "D+DZ+RPS+ANY", "D+DZ+RPS", "D+DZ+RPS+F10", "D+DZ+RPS+RDO", "D+DZ+RPS+RDO50", "D+DZ+RPS+RDO200", "D+DZ+RPS+RDO-D"]
     assert [s.nack_threshold for s in cfg.schemes if s.nack == "rdo"] == [None, 0.5, 2.0]
     assert cfg.bits == [2, 4, 8] and cfg.targets == base.targets and cfg.seeds == base.seeds
     sweep = _load_sweep()
@@ -733,3 +737,22 @@ def test_validate_rdo_d_schemes():
     for cfg_kw in ({"concealment": "zero"}, {"shuffle": False}):
         with pytest.raises(SystemExit):
             check(cfg_kw, rdc=True, nack="rdo_d")
+
+
+def test_rps_name_must_match_policy():
+    """D+DZ+RPS / D+DZ+RPS3 は既定の F5、+ANY の付く方式は nack: any でないと検証で止まる（名前と中身の食い違いを防ぐ）。"""
+    sweep = _load_sweep()
+
+    def check(*schemes):
+        sweep.validate_schemes(PacketLossConfig(schemes=list(schemes)))
+
+    check(TemporalSchemeConfig("D+DZ+RPS", "dpcm", "dz", rdc=True),
+          TemporalSchemeConfig("D+DZ+RPS3", "dpcm", "dz", rdc=True, feedback_delay=3),
+          TemporalSchemeConfig("D+DZ+RPS+ANY", "dpcm", "dz", rdc=True, nack="any"),
+          TemporalSchemeConfig("D+DZ+RPS+F10", "dpcm", "dz", rdc=True, nack_threshold=0.1))
+    for bad in (TemporalSchemeConfig("D+DZ+RPS", "dpcm", "dz", rdc=True, nack="any"),
+                TemporalSchemeConfig("D+DZ+RPS", "dpcm", "dz", rdc=True, nack_threshold=0.1),
+                TemporalSchemeConfig("D+DZ+RPS3", "dpcm", "dz", rdc=True, feedback_delay=3, rdc_fallback="ref"),
+                TemporalSchemeConfig("D+DZ+RPS+ANY", "dpcm", "dz", rdc=True)):
+        with pytest.raises(SystemExit):
+            check(bad)

@@ -4,8 +4,8 @@
 Split Computing on Video Streams," IEEE Access, vol. 14, 2026.
 
 - :mod:`.quantize` : P99 範囲の対称量子化 / dead-zone 量子化、エントロピー
-- :mod:`.coding`   : TemporalEncoder（端末）/ TemporalDecoder（クラウド）: FD / DwD / DPCM（多系列・NACK による参照フレーム選択 RDC）
-- :mod:`.nack`     : RDC でクラウドが NACK を返す条件（NACK ポリシー。少しのロスを許容する条件など）
+- :mod:`.coding`   : TemporalEncoder（端末）/ TemporalDecoder（クラウド）: FD / DwD / DPCM（多系列・NACK による参照フレーム選択 D+DZ+RPS）
+- :mod:`.nack`     : D+DZ+RPS でクラウドが NACK を返す条件（NACK ポリシー。少しのロスを許容する条件など）
 - :mod:`.packet`   : パケット分割（固定長 / パケットごとの適応算術符号。要素の並べ替え shuffle も）、FEC（パケット単位の消失訂正）と損失モデル（Bernoulli / 単純 Gilbert / フレーム単位）
 - :mod:`.restore`  : ロスで欠けた特徴をクラウド側で補う、モデル共通のロス補修 net（D+DZ+R）
 - :mod:`.videocodec` : 比較手法 H264（中間特徴をタイル状に並べて H.264 で送る。PyAV が必要なので、ここでは import しない）

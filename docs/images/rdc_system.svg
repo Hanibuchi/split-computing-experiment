@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1270 1000" width="1270" height="1000" font-family="Helvetica, Arial, sans-serif" font-size="15">
-  <!-- RDC のシステム全体図。Shiba et al. (IEEE Access 2026) の FIGURE 1 と同じ構成・配色で、RDC で加わるブロック（薄紫）と NACK を書き足したもの -->
+  <!-- D+DZ+RPS のシステム全体図。Shiba et al. (IEEE Access 2026) の FIGURE 1 と同じ構成・配色で、D+DZ+RPS で加わるブロック（薄紫）と NACK を書き足したもの -->
   <defs>
     <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#222"/>
@@ -79,7 +79,7 @@
   <rect x="185" y="762" width="170" height="52" fill="#ccf5de" stroke="#2e9d5b" class="box"/>
   <text x="270" y="793" text-anchor="middle">Buffer</text>
 
-  <!-- RDC: Buffer から壊れていない参照フレームを選ぶ -->
+  <!-- D+DZ+RPS: Buffer から壊れていない参照フレームを選ぶ -->
   <path d="M270,814 V858" class="dash" marker-end="url(#arrG)"/>
   <rect x="185" y="858" width="170" height="48" class="rdc"/>
   <text x="270" y="887" text-anchor="middle">Reference Selection</text>
@@ -98,7 +98,7 @@
   <path d="M750,400 H953" class="ln" marker-end="url(#arr)"/>
   <text x="800" y="389" class="m" font-size="16">Q(δ′<tspan baseline-shift="sub" font-size="12">t</tspan>), Q(f<tspan baseline-shift="sub" font-size="12">t</tspan>)</text>
 
-  <!-- RDC: ロスの検出 -->
+  <!-- D+DZ+RPS: ロスの検出 -->
   <circle cx="772" cy="400" r="3" fill="#222"/>
   <path d="M772,400 V882 H803" class="ln" marker-end="url(#arr)"/>
   <rect x="805" y="858" width="130" height="48" class="rdc"/>

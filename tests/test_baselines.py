@@ -1,4 +1,4 @@
-"""フィードバック方式（SDC・RDC）の比較手法（GoP 短縮・ARQ・H.264）のテスト。"""
+"""フィードバック方式（SDC・D+DZ+RPS）の比較手法（GoP 短縮・ARQ・H.264）のテスト。"""
 
 import importlib.util
 from pathlib import Path
