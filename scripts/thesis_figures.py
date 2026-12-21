@@ -286,9 +286,9 @@ def table_bd(bd: pd.DataFrame) -> str:
 
 
 def header2(name: str) -> str:
-    """表の列見出し。"D+DZ+" で始まる名前は 2 行に分ける。"""
+    """表の列見出し。"D+DZ+" で始まる名前は 2 行に分け，1 行の見出しと上下の中央をそろえる。"""
     if name.startswith("D+DZ+"):
-        return r"\begin{tabular}[b]{@{}c@{}}D+DZ+\\" + name[len("D+DZ+"):] + r"\end{tabular}"
+        return r"\begin{tabular}[c]{@{}c@{}}D+DZ+\\" + name[len("D+DZ+"):] + r"\end{tabular}"
     return name
 
 
@@ -298,7 +298,7 @@ def table_bd_per_setting(bd: pd.DataFrame, p: float = 0.1) -> str:
     t = bd[bd.loss == bern(p)].pivot_table(index="model", columns="scheme", values="bd_agreement")[shown]
     order = list(dict.fromkeys(bd.model))  # bd_vs_D+DZ.csv は論文の表の順に並んでいる
     lines = [r"\begin{tabular}{l" + "r" * len(shown) + "}", r"\Hline",
-             # 列見出しは 2 行に分けて表を本文の幅に収める（例：D+DZ+ / FEC25）
+             # 列見出しは 2 行に分けて表を本文の幅に収める（例：D+DZ+ / FEC25）。1 行の見出しと上下の中央をそろえる
              "Setting & " + " & ".join(header2(c) for c in shown) + r" \\", r"\hline"]
     for m in order:
         r = t.loc[m]
