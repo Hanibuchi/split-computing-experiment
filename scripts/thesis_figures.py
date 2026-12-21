@@ -197,8 +197,9 @@ def plot_gop_curve(gop: pd.DataFrame, out: Path, bits: int = 4) -> None:
 
 
 # 送信量と一致率の図に描く方式。全て描くと線が重なって読めないので，
-# 各系統から 1 つずつ（FEC と GoP の短縮は効果の大きい方，フィードバックは d = 1）にしぼる。全方式の値は BD 値の表に載せる
-RATE_SCHEMES = ["F+Sym", "D+DZ", "D+DZ+FEC25", "D+DZ+G5", "D+DZ+RPS", "SDC"]
+# 比較手法は各系統から 1 つずつ（FEC と GoP の短縮は効果の大きい方，D+DZ+RPS は d = 1）にしぼる。
+# 提案手法は d = 1 の SDC と d = 3 の SDC3 の両方を描く。全方式の値は BD 値の表に載せる
+RATE_SCHEMES = ["F+Sym", "D+DZ", "D+DZ+FEC25", "D+DZ+G5", "D+DZ+RPS", "SDC", "SDC3"]
 
 
 def plot_rate_vs_agreement(df: pd.DataFrame, out: Path) -> None:
@@ -235,7 +236,7 @@ def plot_packets(df: pd.DataFrame, bd: pd.DataFrame, out: Path, bits: int = 4) -
     ax = axes[1]
     t = df[(df.loss == bern(0.1)) & (df.bits == bits)].pivot_table(index="cond", columns="scheme",
                                                                      values="bytes_per_frame")
-    for s in ["D+DZ+RPS", "D+DZ+RPS3", "SDC"]:  # SCHEMES の順
+    for s in ["D+DZ+RPS", "D+DZ+RPS3", "SDC", "SDC3"]:  # SCHEMES の順
         ax.scatter(ppf, (t[s] / t["D+DZ"]).reindex(ppf.index), marker=style(s)["marker"], s=16,
                    color=style(s)["color"], label=s, zorder=3)
     ax.axhline(1, color="#8a8984", linewidth=0.8)
