@@ -65,14 +65,44 @@ plt.rcParams.update({
 })
 
 
+# 本文の図の方式ごとの見た目。全ての図で同じものを使う。
+# 同じ系統の方式は同じ色にし，2 つ目の変種（パリティや GoP，d = 3）は破線で分ける。
+# 実験の確認用の SCHEME_STYLE（packet_loss_plot.py）とは別に持つ。
+THESIS_STYLE = {
+    "F+Sym": {"color": "#2a78d6", "marker": "o"},
+    "D+Sym": {"color": "#1baf7a", "marker": "^"},
+    "D+DZ": {"color": "#eda100", "marker": "D"},
+    "D+DZ+FEC10": {"color": "#546e7a", "marker": "h", "linestyle": "--"},
+    "D+DZ+FEC25": {"color": "#546e7a", "marker": "p"},
+    "D+DZ+G10": {"color": "#8d6e63", "marker": "<", "linestyle": "--"},
+    "D+DZ+G5": {"color": "#8d6e63", "marker": ">"},
+    "D+DZ+RPS": {"color": "#5c6bc0", "marker": "X"},
+    "D+DZ+RPS3": {"color": "#5c6bc0", "marker": "*", "linestyle": "--"},
+    "SDC": {"color": "#b71c1c", "marker": "P"},
+    "SDC3": {"color": "#b71c1c", "marker": "*", "linestyle": "--"},
+}
+LEGEND_NCOL = 6  # 凡例の列数。全ての図で同じにする
+
+
 def style(s: str) -> dict:
-    return SCHEME_STYLE.get(s, {})
+    return {"linestyle": "-", **THESIS_STYLE.get(s, SCHEME_STYLE.get(s, {}))}
 
 
-def legend_below(fig: plt.Figure, schemes: list[str], ncol: int = 6) -> None:
+def legend_top(fig: plt.Figure, handles: list) -> None:
+    """凡例を図の上に置く。SCHEMES の順に左から右へ（行ごとに）読めるように並べる。
+
+    matplotlib の凡例は列ごとに埋まるので，行ごとに読める順に並べ替えて渡す。
+    """
+    n, ncol = len(handles), min(LEGEND_NCOL, len(handles))
+    nrow = -(-n // ncol)
+    blank = plt.Line2D([], [], linestyle="none", label=" ")  # 最後の行の空き
+    ordered = [handles[r * ncol + c] if r * ncol + c < n else blank for c in range(ncol) for r in range(nrow)]
+    fig.legend(handles=ordered, loc="lower center", ncol=ncol, bbox_to_anchor=(0.5, 1.0))
+
+
+def legend_below(fig: plt.Figure, schemes: list[str]) -> None:
     """方式の凡例を図の上にまとめて置く（全パネルで共通）。"""
-    handles = [plt.Line2D([], [], **style(s), label=s) for s in schemes]
-    fig.legend(handles=handles, loc="lower center", ncol=ncol, bbox_to_anchor=(0.5, 1.0))
+    legend_top(fig, [plt.Line2D([], [], **style(s), label=s) for s in schemes])
 
 
 def save(fig: plt.Figure, path: Path) -> None:
@@ -139,7 +169,7 @@ def plot_burst_length(bd: pd.DataFrame, out: Path) -> None:
         ax.set_xlabel("Mean burst length $L$ [packets]")
     axes[0].set_ylabel("BD-agreement vs. D+DZ [pt]")
     fig.tight_layout()
-    legend_below(fig, shown, ncol=5)
+    legend_below(fig, shown)
     save(fig, out / "res_burst_length.pdf")
 
 
@@ -154,24 +184,30 @@ def plot_gop_curve(gop: pd.DataFrame, out: Path, bits: int = 4) -> None:
         ax.plot(ref.index, ref.values, color="#8a8984", linewidth=0.9, linestyle=":")
         for s in shown:
             c = m[s]
-            ax.plot(c.index, c.values, **{**style(s), "marker": None})
+            ax.plot(c.index, c.values, **style(s), markevery=(SCHEMES.index(s) % 5, 5))
         ax.set_title(f"{title}, {bits} bits")
         ax.set_xlabel("Position in GoP [frame]")
         ax.set_xlim(0, 29)
     axes[0].set_ylabel("Agreement (mean of 12 settings)")
     fig.tight_layout()
-    handles = [plt.Line2D([], [], **{**style(s), "marker": None}, label=s) for s in shown]
+    handles = [plt.Line2D([], [], **style(s), label=s) for s in shown]
     handles.append(plt.Line2D([], [], color="#8a8984", linewidth=0.9, linestyle=":", label="D+DZ (no loss)"))
-    fig.legend(handles=handles, loc="lower center", ncol=5, bbox_to_anchor=(0.5, 1.0))
+    legend_top(fig, handles)
     save(fig, out / "res_gop_curve.pdf")
+
+
+# 送信量と一致率の図に描く方式。全て描くと線が重なって読めないので，
+# 比較手法は各系統から 1 つずつ（FEC と GoP の短縮は効果の大きい方，D+DZ+RPS は d = 1）にしぼる。
+# 提案手法は d = 1 の SDC と d = 3 の SDC3 の両方を描く。全方式の値は BD 値の表に載せる
+RATE_SCHEMES = ["F+Sym", "D+DZ", "D+DZ+FEC25", "D+DZ+G5", "D+DZ+RPS", "SDC", "SDC3"]
 
 
 def plot_rate_vs_agreement(df: pd.DataFrame, out: Path) -> None:
     losses = [("no_loss", "No loss"), (bern(0.05), "Bernoulli, $p = 0.05$"), (bern(0.1), "Bernoulli, $p = 0.1$")]
-    fig, axes = plt.subplots(1, 3, figsize=(TEXT_WIDTH, 2.5), sharey=True)
+    fig, axes = plt.subplots(1, 3, figsize=(TEXT_WIDTH, 3.0), sharey=True)
     for ax, (loss, title) in zip(axes, losses):
         g = df[df.loss == loss].groupby(["scheme", "bits"]).agg(bpe=("bpe", "mean"), agreement=("agreement", "mean"))
-        for s in SCHEMES:
+        for s in RATE_SCHEMES:
             c = g.loc[s].sort_index()
             ax.plot(c.bpe, c.agreement, **style(s))
         ax.set_xscale("log", base=2)
@@ -180,7 +216,7 @@ def plot_rate_vs_agreement(df: pd.DataFrame, out: Path) -> None:
         ax.set_xlabel("Data size [bit / element]")
     axes[0].set_ylabel("Agreement (mean of 12 settings)")
     fig.tight_layout()
-    legend_below(fig, SCHEMES)
+    legend_below(fig, RATE_SCHEMES)
     save(fig, out / "res_rate_vs_agreement.pdf")
 
 
@@ -189,17 +225,18 @@ def plot_packets(df: pd.DataFrame, bd: pd.DataFrame, out: Path, bits: int = 4) -
     ppf = df[(df.scheme == "D+DZ") & (df.loss == "no_loss") & (df.bits == bits)].set_index("cond").packets_per_frame
     fig, axes = plt.subplots(1, 2, figsize=(TEXT_WIDTH, 2.5))
     ax = axes[0]
-    for p, mk, col in [(0.05, "o", "#eda100"), (0.1, "s", "#b71c1c")]:
+    # ロス率は方式の色と紛れないよう，黒と灰の白抜き・塗りつぶしで分ける
+    for p, mk, col in [(0.05, "o", "#8a8984"), (0.1, "s", "#222222")]:
         t = bd[bd.loss == bern(p)].pivot_table(index="model", columns="scheme", values="bd_agreement")
         diff = (t["SDC"] - t["D+DZ+RPS"]).reindex(ppf.index)
         ax.scatter(ppf, diff, marker=mk, s=14, color=col, label=f"$p = {p:g}$", zorder=3)
     ax.axhline(0, color="#8a8984", linewidth=0.8)
     ax.set_ylabel("BD-agreement: SDC $-$ D+DZ+RPS [pt]")
-    ax.legend(loc="upper left")
+    ax.legend(loc="upper left", frameon=False)
     ax = axes[1]
     t = df[(df.loss == bern(0.1)) & (df.bits == bits)].pivot_table(index="cond", columns="scheme",
                                                                      values="bytes_per_frame")
-    for s in ["D+DZ+RPS", "D+DZ+RPS3", "SDC"]:
+    for s in ["D+DZ+RPS", "D+DZ+RPS3", "SDC", "SDC3"]:  # SCHEMES の順
         ax.scatter(ppf, (t[s] / t["D+DZ"]).reindex(ppf.index), marker=style(s)["marker"], s=16,
                    color=style(s)["color"], label=s, zorder=3)
     ax.axhline(1, color="#8a8984", linewidth=0.8)
@@ -249,13 +286,21 @@ def table_bd(bd: pd.DataFrame) -> str:
     return "\n".join(lines)
 
 
+def header2(name: str) -> str:
+    """表の列見出し。"D+DZ+" で始まる名前は 2 行に分け，1 行の見出しと上下の中央をそろえる。"""
+    if name.startswith("D+DZ+"):
+        return r"\begin{tabular}[c]{@{}c@{}}D+DZ+\\" + name[len("D+DZ+"):] + r"\end{tabular}"
+    return name
+
+
 def table_bd_per_setting(bd: pd.DataFrame, p: float = 0.1) -> str:
     """行 = 条件、列 = 方式の BD-agreement（Bernoulli、ロス率 p）。各行の最大を太字にする。"""
     shown = ["F+Sym", "D+DZ+FEC25", "D+DZ+G5", "D+DZ+RPS", "D+DZ+RPS3", "SDC", "SDC3"]
     t = bd[bd.loss == bern(p)].pivot_table(index="model", columns="scheme", values="bd_agreement")[shown]
     order = list(dict.fromkeys(bd.model))  # bd_vs_D+DZ.csv は論文の表の順に並んでいる
     lines = [r"\begin{tabular}{l" + "r" * len(shown) + "}", r"\Hline",
-             "Setting & " + " & ".join(shown) + r" \\", r"\hline"]
+             # 列見出しは 2 行に分けて表を本文の幅に収める（例：D+DZ+ / FEC25）。1 行の見出しと上下の中央をそろえる
+             "Setting & " + " & ".join(header2(c) for c in shown) + r" \\", r"\hline"]
     for m in order:
         r = t.loc[m]
         cells = [rf"\textbf{{{num(v)}}}" if v == r.max() else num(v) for v in r]
