@@ -35,8 +35,8 @@ from matplotlib.ticker import FuncFormatter, NullFormatter  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from packet_loss_plot import SCHEME_STYLE, condition_label  # noqa: E402
 
-# 本文の比較手法（04_setup の表と同じ順）
-SCHEMES = ["F+Sym", "D+Sym", "D+DZ", "D+DZ+FEC10", "D+DZ+FEC25", "D+DZ+G10", "D+DZ+G5",
+# 本文の比較手法（04_setup の表と同じ順）。D+Sym（dead-zone 量子化の効果を見る対照）は卒論の比較に要らないので外した
+SCHEMES = ["F+Sym", "D+DZ", "D+DZ+FEC10", "D+DZ+FEC25", "D+DZ+G10", "D+DZ+G5",
            "D+DZ+RPS", "D+DZ+RPS3", "SDC", "SDC3"]
 BITS = [2, 4, 6, 8]
 PS = [0.01, 0.05, 0.1]
@@ -70,7 +70,6 @@ plt.rcParams.update({
 # 実験の確認用の SCHEME_STYLE（packet_loss_plot.py）とは別に持つ。
 THESIS_STYLE = {
     "F+Sym": {"color": "#2a78d6", "marker": "o"},
-    "D+Sym": {"color": "#1baf7a", "marker": "^"},
     "D+DZ": {"color": "#eda100", "marker": "D"},
     "D+DZ+FEC10": {"color": "#546e7a", "marker": "h", "linestyle": "--"},
     "D+DZ+FEC25": {"color": "#546e7a", "marker": "p"},
@@ -82,6 +81,14 @@ THESIS_STYLE = {
     "SDC3": {"color": "#b71c1c", "marker": "*", "linestyle": "--"},
 }
 LEGEND_NCOL = 6  # 凡例の列数。全ての図で同じにする
+
+# 卒論の条件の略称（04_setup の表と同じ）。モデル名の略と分割点の名前（features.n は Fn，layern は Ln）を組み合わせる。
+# 実験の確認用の略称（芝らの表記。S は split point）とは違うので，ここで読み替える
+THESIS_LABEL = {
+    "Eff-S3": "Eff-F3", "Eff-S4": "Eff-F4", "Eff-S6": "Eff-F6",
+    "VGG-9": "VGG-F9", "VGG-16": "VGG-F16", "VGG-23": "VGG-F23",
+    "MN-S4": "MN-F4", "MN-S14": "MN-F14", "MN-S17": "MN-F17",
+}
 
 
 def style(s: str) -> dict:
@@ -304,7 +311,7 @@ def table_bd_per_setting(bd: pd.DataFrame, p: float = 0.1) -> str:
     for m in order:
         r = t.loc[m]
         cells = [rf"\textbf{{{num(v)}}}" if v == r.max() else num(v) for v in r]
-        lines.append(f"{m} & " + " & ".join(cells) + r" \\")
+        lines.append(f"{THESIS_LABEL.get(m, m)} & " + " & ".join(cells) + r" \\")
     lines += [r"\Hline", r"\end{tabular}"]
     return "\n".join(lines)
 
