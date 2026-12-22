@@ -1022,6 +1022,13 @@ python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_pstep.ya
 python scripts/packet_loss_plot.py runs/packet_loss_ucf101_pstep_<日時> --bits 8   # GoP 曲線は既定で 4 bit を描くので 8 を指定
 ```
 
+卒論 3.6 節の表（12 条件の平均）には、同じ 2 方式を 12 条件 × 2/4/6/8 bit（ロスなし）に広げた `configs/packet_loss_ucf101_pstep_all.yaml` を使います。
+
+```bash
+python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_pstep_all.yaml
+CONFIG=configs/packet_loss_ucf101_pstep_all.yaml sbatch --array=0-11 scripts/slurm/packet_loss.sbatch   # Slurm クラスタ（target が 12 個）
+```
+
 **量子化範囲を図で確かめる**（解説資料用）: `scripts/qi_histogram.py` は、1 クリップの I フレームの特徴と、次の P フレームで送る差分 δ' の
 ヒストグラムに、D+DZ（R_P = P99(|δ'|)）と QI（q = q_I、範囲は I と同じ ±R_I）の量子化範囲・段の境界・dead zone を重ねて描きます。
 3 枚とも同じ大きさで、P フレームの図の横軸は I フレームの図とそろえてあります。

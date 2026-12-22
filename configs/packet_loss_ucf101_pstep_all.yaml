@@ -1,0 +1,23 @@
+# =====================================================================
+# scripts/packet_loss_sweep.py 用の設定: P フレームの量子化幅 q の決め方の効果を，卒論の 12 条件 × ビット数 2/4/6/8 で確かめる（ロスなし）
+#   configs/packet_loss_ucf101_pstep.yaml（EfficientNetV2-S の features.4，8 ビットだけ）を全条件に広げたもの。
+#   卒論 3.6 節（sec:prop-qstep）の表に，12 条件の平均として載せる。
+#   名前は卒論のその節に合わせる（本番の設定とは対応が逆になる点は pstep.yaml の注意を参照）:
+#     D+DZ    : P フレームごとに差分の範囲 R = P99(|δ|) から q を決め直す（芝らの式 (9)。p_step: adaptive）
+#     D+DZ+QI : P フレームの q = 直近の I フレームの q に固定する（p_step: intra）
+#   targets・bits は base（packet_loss_ucf101.yaml）の 12 条件・2/4/6/8 を引き継ぐ。
+#   実行: python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_pstep_all.yaml
+#   Slurm クラスタ（target が 12 個なので --array=0-11）:
+#     CONFIG=configs/packet_loss_ucf101_pstep_all.yaml sbatch --array=0-11 scripts/slurm/packet_loss.sbatch
+#   ロスなし 1 条件だけでフィードバックを使う方式も無いので，本番より軽い
+# =====================================================================
+
+base: packet_loss_ucf101.yaml
+experiment_name: packet_loss_ucf101_pstep_all
+
+schemes:
+  - {name: D+DZ, scheme: dpcm, p_quant: dz, p_step: adaptive}
+  - {name: D+DZ+QI, scheme: dpcm, p_quant: dz, p_step: intra}
+
+losses:
+  - {name: bernoulli, p: 0.0, label: no_loss}
