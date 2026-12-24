@@ -11,6 +11,7 @@ packet_loss_plot.py を先に実行して <run_dir>/figures/bd_vs_D+DZ.csv を�
     res_rate_vs_agreement.pdf   1 要素あたりのビット数と一致率（12 条件の平均。パネル = 損失条件）
     res_packets.pdf             1 フレームのパケット数と、SDC と D+DZ+RPS の BD-agreement の差・送信量の比（条件ごと）
     res_tables.tex              BD 値の表（方式 × 損失条件、条件ごとの BD-agreement）
+    app_tables.tex              付録の表（ロスなしの条件ごとの BD-rate，各損失条件の条件ごとの BD-agreement）
 
 例:
     python scripts/thesis_figures.py runs/packet_loss_ucf101_thesis_22283
@@ -261,7 +262,9 @@ def plot_packets(df: pd.DataFrame, bd: pd.DataFrame, out: Path, bits: int = 4) -
 # ---------------------------------------------------------------- 表
 
 def num(v: float) -> str:
-    """符号付きの数（負号は LaTeX の数式のマイナスにする）。"""
+    """符号付きの数（負号は LaTeX の数式のマイナスにする）。丸めて 0 になる負の数は +0.0 と書く。"""
+    if round(v, 1) == 0:
+        v = 0.0
     return f"{v:+.1f}".replace("-", "$-$")
 
 
@@ -300,20 +303,42 @@ def header2(name: str) -> str:
     return name
 
 
-def table_bd_per_setting(bd: pd.DataFrame, p: float = 0.1) -> str:
-    """行 = 条件、列 = 方式の BD-agreement（Bernoulli、ロス率 p）。各行の最大を太字にする。"""
-    shown = ["F+Sym", "D+DZ+FEC25", "D+DZ+G5", "D+DZ+RPS", "D+DZ+RPS3", "SDC", "SDC3"]
-    t = bd[bd.loss == bern(p)].pivot_table(index="model", columns="scheme", values="bd_agreement")[shown]
+PER_SETTING_SCHEMES = ["F+Sym", "D+DZ+FEC25", "D+DZ+G5", "D+DZ+RPS", "D+DZ+RPS3", "SDC", "SDC3"]
+# ロスがないとき，D+DZ+RPS と SDC は D+DZ と同じ（BD-rate = 0）なので，BD-rate の表には載せない
+RATE_SETTING_SCHEMES = ["F+Sym", "D+DZ+FEC10", "D+DZ+FEC25", "D+DZ+G10", "D+DZ+G5"]
+
+
+def table_bd_per_setting(bd: pd.DataFrame, loss: str = "bernoulli(p=0.1)", value: str = "bd_agreement",
+                         shown: list[str] | None = None) -> str:
+    """行 = 条件、列 = 方式の BD 値（損失条件 loss）。各行の最も良い値（BD-agreement は最大、BD-rate は最小）を太字にする。
+    求められなかった値（一致率の範囲が重ならない）は -- と書く。"""
+    shown = shown or PER_SETTING_SCHEMES
+    t = bd[bd.loss == loss].pivot_table(index="model", columns="scheme", values=value, dropna=False)
+    t = t.reindex(columns=shown)
     order = list(dict.fromkeys(bd.model))  # bd_vs_D+DZ.csv は論文の表の順に並んでいる
     lines = [r"\begin{tabular}{l" + "r" * len(shown) + "}", r"\Hline",
              # 列見出しは 2 行に分けて表を本文の幅に収める（例：D+DZ+ / FEC25）。1 行の見出しと上下の中央をそろえる
              "Setting & " + " & ".join(header2(c) for c in shown) + r" \\", r"\hline"]
     for m in order:
         r = t.loc[m]
-        cells = [rf"\textbf{{{num(v)}}}" if v == r.max() else num(v) for v in r]
+        best = r.max() if value == "bd_agreement" else r.min()
+        # 表に書く桁（小数 1 桁）で同じ値なら，どちらも太字にする
+        cells = ["--" if pd.isna(v) else rf"\textbf{{{num(v)}}}" if round(v, 1) == round(best, 1) else num(v)
+                 for v in r]
         lines.append(f"{THESIS_LABEL.get(m, m)} & " + " & ".join(cells) + r" \\")
     lines += [r"\Hline", r"\end{tabular}"]
     return "\n".join(lines)
+
+
+def appendix_tables(bd: pd.DataFrame) -> str:
+    """付録の表：ロスなしの条件ごとの BD-rate と，Bernoulli（p = 0.01, 0.05, 0.1）・単純 Gilbert（L = 4）の条件ごとの BD-agreement。"""
+    parts = ["% ロスなしの条件ごとの BD-rate [%]",
+             table_bd_per_setting(bd, "no_loss", "bd_rate", RATE_SETTING_SCHEMES)]
+    for p in PS:
+        parts += [f"% 条件ごとの BD-agreement（Bernoulli, p = {p:g}）", table_bd_per_setting(bd, bern(p))]
+    for p in PS:
+        parts += [f"% 条件ごとの BD-agreement（単純 Gilbert, p = {p:g}, L = 4）", table_bd_per_setting(bd, gil(p, 4))]
+    return "% thesis_figures.py が作る付録の表（手で直さない）\n" + "\n\n".join(parts) + "\n"
 
 
 def main() -> None:
@@ -334,6 +359,8 @@ def main() -> None:
            "% 条件ごとの BD-agreement（Bernoulli, p = 0.1）\n" + table_bd_per_setting(bd) + "\n")
     (out / "res_tables.tex").write_text(tex)
     print(f"wrote {out / 'res_tables.tex'}")
+    (out / "app_tables.tex").write_text(appendix_tables(bd))
+    print(f"wrote {out / 'app_tables.tex'}")
 
 
 if __name__ == "__main__":
