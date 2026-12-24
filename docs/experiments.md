@@ -284,7 +284,7 @@ GPU パーティション（`-p GPU`）・12 コア・時間制限 2 日（GPU �
 ログインノードで作った venv・動画・結果がそのままジョブから見える）。
 
 仮想環境は `python3 -m venv` ではなく `scripts/slurm/setup_env.sh`（uv）で作る。ノードごとに OS が違い、`/usr/bin/python3` の
-バージョンも違う（ログインノード harp は 3.10、計算ノード glockenspiel は 3.12 など）。システムの python で作った venv は
+バージョンも違う（ログインノードは 3.10、計算ノードは 3.12 など）。システムの python で作った venv は
 そのバージョン用にパッケージが入るので、別のバージョンのノードでは `No module named 'torch'` で止まる。
 uv は python 自体をホーム（`~/.local/share/uv/python/`、全ノードで共有）に入れるので、どのノードでも同じ python で動く。
 ジョブの開始時に、仮想環境の python のバージョンが合わないときや torch が無いときは、原因を表示して止まる（`scripts/slurm/activate_venv.sh`）。
@@ -323,14 +323,14 @@ uv は python 自体をホーム（`~/.local/share/uv/python/`、全ノードで
 
    ノードの GPU が PyTorch から使えないときは、**CPU では走らせず、そのノードを外して同じジョブを自動で投げ直す**
    （`scripts/slurm/activate_venv.sh`）。CPU だと何倍も遅く、2 日の制限に収まらないことがあるため
-   （run 16450 の vgg16 は GPU の使えない xylophone1 に当たって CPU で走り、終わらなかった）。
+   （run 16450 の vgg16 は GPU の使えないノードに当たって CPU で走り、終わらなかった）。
    例えば NVIDIA ドライバの更新後にノードを再起動していない場合は、`nvidia-smi` が `Driver/library version mismatch` になってこうなる
    （管理者に再起動を頼む）。`.err` に次のように出て、元のジョブはエラーで終わる:
 
    ```
-   エラー: xylophone1 では PyTorch から GPU が使えません（上の nvidia-smi の出力を確認）。
-     このノードを外して投げ直します（残り 2 回）: sbatch --parsable --exclude=xylophone1 --export=ALL --array=7 -p GPU scripts/slurm/packet_loss.sbatch
-     投げ直したジョブ: 12399（外したノード: xylophone1）
+   エラー: <ノード名> では PyTorch から GPU が使えません（上の nvidia-smi の出力を確認）。
+     このノードを外して投げ直します（残り 2 回）: sbatch --parsable --exclude=<ノード名> --export=ALL --array=7 -p GPU scripts/slurm/packet_loss.sbatch
+     投げ直したジョブ: 12399（外したノード: <ノード名>）
    ```
 
    - 投げ直したジョブは、同じ番号・同じ設定（`CONFIG` / `SCHEMES` / `EXTRA`）・同じフォルダ（`OUT`）で動く。環境変数は全て引き継ぐ
@@ -979,8 +979,7 @@ P フレームの q の決め方は 2 通りあり、**既定は `intra`**（q �
 | `intra`（既定） | 直近の I フレームの q × `p_step_scale` に固定 | 本基盤の既定（論文の設定ではない） |
 | `adaptive` | P フレームごとに差分 δ の範囲 R = P99(\|δ\|) から q = 2R/2^b を決め直す | 論文の設定（式 (9)）。Table 8（精度）にも Table 9（エントロピー）にもこちらがよく合う |
 
-論文（Shiba et al.）の設定は `adaptive` です。著者からは「圧縮率は q を I フレームに固定して評価した」と聞きましたが、
-論文本文にその記述は無く、再現結果とも合いません。
+論文（Shiba et al.）の設定は `adaptive` です（式 (9) で、q を差分自身の範囲から決める）。
 Table 9（8-bit・P フレームのエントロピー）を 12 条件で計算し直すと（2026-11-25）、論文との平均絶対誤差は
 adaptive で 0.23（Sym）/ 0.29（DZ）bpe、intra で 1.18 bpe でした（intra は 12 条件すべてで論文より 0.4〜2.2 bpe 低い）。
 `intra` を既定にしているのは、論文の再現ではなく、送信量が減り、送信量をそろえて比べると一致率も同等以上になるためです。

@@ -237,7 +237,7 @@ class TemporalSchemeConfig:
     #: "intra": 直近の I フレームの q × p_step_scale に固定する（差分が小さいほど送信量が減る。例: D+DZ+QI）。
     #: "adaptive": 毎フレーム差分の範囲から決め直す。
     #: 論文（Shiba et al.）の設定は adaptive（式 (9) で q を差分自身の範囲から決める。Table 8 の精度にも Table 9 のエントロピーにも
-    #: adaptive がよく合う）。著者からは「圧縮率は q 固定で評価した」と聞いたが、論文本文に記述は無く、再現結果とも合わない。
+    #: adaptive がよく合う）。
     #: intra は本基盤の既定で、送信量が減り、送信量をそろえると一致率も同等以上になるので選んでいる。
     #: 論文の数字と比べるときは p_step: adaptive を明示する。
     p_step: str = "intra"
