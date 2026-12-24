@@ -89,3 +89,7 @@ tests/              テスト
 runs/               実験結果の出力先（git 管理外）
 papers/             参考論文の置き場（git 管理外）
 ```
+
+## ライセンス
+
+[MIT License](LICENSE)
