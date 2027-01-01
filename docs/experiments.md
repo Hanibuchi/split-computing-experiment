@@ -1021,7 +1021,7 @@ python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_pstep.ya
 python scripts/packet_loss_plot.py runs/packet_loss_ucf101_pstep_<日時> --bits 8   # GoP 曲線は既定で 4 bit を描くので 8 を指定
 ```
 
-卒論 3.6 節の表（12 条件の平均）には、同じ 2 方式を 12 条件 × 2/4/6/8 bit（ロスなし）に広げた `configs/packet_loss_ucf101_pstep_all.yaml` を使います。
+卒論の dead-zone 量子化の項に書いた、量子化幅をそろえた効果の数値（12 条件）には、同じ 2 方式を 12 条件 × 2/4/6/8 bit（ロスなし）に広げた `configs/packet_loss_ucf101_pstep_all.yaml` を使います。
 
 ```bash
 python scripts/packet_loss_sweep.py --config configs/packet_loss_ucf101_pstep_all.yaml

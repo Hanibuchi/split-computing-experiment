@@ -1,0 +1,13 @@
+model,loss,loss_model,loss_p,burst_len,loss_family,scheme,num_points,bd_rate,bd_agreement,side
+Eff-S3,no_loss,bernoulli,0.0,,bernoulli,D+DZ+QI,4,-23.249686558412208,2.646377471054195,
+Eff-S4,no_loss,bernoulli,0.0,,bernoulli,D+DZ+QI,4,-30.34706333692788,2.2462089616977656,
+Eff-S6,no_loss,bernoulli,0.0,,bernoulli,D+DZ+QI,4,-36.69247196440808,1.3539272085168146,
+RN-L1,no_loss,bernoulli,0.0,,bernoulli,D+DZ+QI,4,-47.97789139452283,7.424462546143787,
+RN-L2,no_loss,bernoulli,0.0,,bernoulli,D+DZ+QI,4,-61.02623899657457,6.038971434921409,
+RN-L3,no_loss,bernoulli,0.0,,bernoulli,D+DZ+QI,4,-69.16809190117328,7.868236933033155,
+VGG-9,no_loss,bernoulli,0.0,,bernoulli,D+DZ+QI,4,-63.78833833399955,10.967143475004418,
+VGG-16,no_loss,bernoulli,0.0,,bernoulli,D+DZ+QI,4,-70.81522263855831,9.347115513545733,
+VGG-23,no_loss,bernoulli,0.0,,bernoulli,D+DZ+QI,4,-84.31513453529385,10.062293743035948,
+MN-S4,no_loss,bernoulli,0.0,,bernoulli,D+DZ+QI,4,-32.730724915342805,5.641894107266689,
+MN-S14,no_loss,bernoulli,0.0,,bernoulli,D+DZ+QI,4,-22.479210194822162,2.366754626039595,
+MN-S17,no_loss,bernoulli,0.0,,bernoulli,D+DZ+QI,4,-29.00657016003223,1.614675531723633,
