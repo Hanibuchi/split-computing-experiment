@@ -140,7 +140,7 @@ def gil(p: float, L: int) -> str:
 # ---------------------------------------------------------------- 図
 
 def plot_agreement_vs_loss(df: pd.DataFrame, out: Path) -> None:
-    fig, axes = plt.subplots(2, 2, figsize=(TEXT_WIDTH, 4.4), sharex=True)
+    fig, axes = plt.subplots(2, 2, figsize=(TEXT_WIDTH, 3.4), sharex=True)
     ps = [0.0] + PS
     for ax, b in zip(axes.flat, BITS):
         t = df[(df.bits == b) & df.loss.isin([bern(p) for p in ps])]
@@ -153,7 +153,7 @@ def plot_agreement_vs_loss(df: pd.DataFrame, out: Path) -> None:
     for ax in axes[1]:
         ax.set_xlabel("Packet loss rate $p$ (Bernoulli)")
     for ax in axes[:, 0]:
-        ax.set_ylabel("Agreement (mean of 12 settings)")
+        ax.set_ylabel("Agreement\n(mean of 12 settings)")
     fig.tight_layout()
     legend_below(fig, SCHEMES)
     save(fig, out / "res_agreement_vs_loss.pdf")
@@ -161,7 +161,7 @@ def plot_agreement_vs_loss(df: pd.DataFrame, out: Path) -> None:
 
 def plot_burst_length(bd: pd.DataFrame, out: Path) -> None:
     shown = [s for s in SCHEMES if s not in ("D+DZ",)]
-    fig, axes = plt.subplots(1, len(PS), figsize=(TEXT_WIDTH, 2.4), sharey=True)
+    fig, axes = plt.subplots(1, len(PS), figsize=(TEXT_WIDTH, 2.0), sharey=True)
     Ls = [1, 2, 3, 4]
     for ax, p in zip(axes, PS):
         for s in shown:
@@ -186,7 +186,7 @@ def plot_gop_curve(gop: pd.DataFrame, out: Path, bits: int = 4) -> None:
     losses = [("bernoulli(p=0.1)", "Bernoulli, $p = 0.1$"), (gil(0.1, 4), "Gilbert, $p = 0.1$, $L = 4$")]
     t = gop[gop.bits == bits]
     ref = t[(t.loss == "no_loss") & (t.scheme == "D+DZ")].groupby("gop_position").agreement.mean()
-    fig, axes = plt.subplots(1, 2, figsize=(TEXT_WIDTH, 2.5), sharey=True)
+    fig, axes = plt.subplots(1, 2, figsize=(TEXT_WIDTH, 2.1), sharey=True)
     for ax, (loss, title) in zip(axes, losses):
         m = t[t.loss == loss].groupby(["scheme", "gop_position"]).agreement.mean()
         ax.plot(ref.index, ref.values, color="#8a8984", linewidth=0.9, linestyle=":")
@@ -196,7 +196,7 @@ def plot_gop_curve(gop: pd.DataFrame, out: Path, bits: int = 4) -> None:
         ax.set_title(f"{title}, {bits} bits")
         ax.set_xlabel("Position in GoP [frame]")
         ax.set_xlim(0, 29)
-    axes[0].set_ylabel("Agreement (mean of 12 settings)")
+    axes[0].set_ylabel("Agreement\n(mean of 12 settings)")
     fig.tight_layout()
     handles = [plt.Line2D([], [], **style(s), label=s) for s in shown]
     handles.append(plt.Line2D([], [], color="#8a8984", linewidth=0.9, linestyle=":", label="D+DZ (no loss)"))
@@ -212,7 +212,7 @@ RATE_SCHEMES = ["F+Sym", "D+DZ", "D+DZ+FEC25", "D+DZ+G5", "D+DZ+RPS", "SDC", "SD
 
 def plot_rate_vs_agreement(df: pd.DataFrame, out: Path) -> None:
     losses = [("no_loss", "No loss"), (bern(0.05), "Bernoulli, $p = 0.05$"), (bern(0.1), "Bernoulli, $p = 0.1$")]
-    fig, axes = plt.subplots(1, 3, figsize=(TEXT_WIDTH, 3.0), sharey=True)
+    fig, axes = plt.subplots(1, 3, figsize=(TEXT_WIDTH, 2.3), sharey=True)
     for ax, (loss, title) in zip(axes, losses):
         g = df[df.loss == loss].groupby(["scheme", "bits"]).agg(bpe=("bpe", "mean"), agreement=("agreement", "mean"))
         for s in RATE_SCHEMES:
@@ -222,7 +222,7 @@ def plot_rate_vs_agreement(df: pd.DataFrame, out: Path) -> None:
         ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
         ax.set_title(title)
         ax.set_xlabel("Data size [bit / element]")
-    axes[0].set_ylabel("Agreement (mean of 12 settings)")
+    axes[0].set_ylabel("Agreement\n(mean of 12 settings)")
     fig.tight_layout()
     legend_below(fig, RATE_SCHEMES)
     save(fig, out / "res_rate_vs_agreement.pdf")
@@ -231,7 +231,7 @@ def plot_rate_vs_agreement(df: pd.DataFrame, out: Path) -> None:
 def plot_packets(df: pd.DataFrame, bd: pd.DataFrame, out: Path, bits: int = 4) -> None:
     """横軸 = D+DZ の 1 フレームあたりのパケット数（ロスなし、bits ビット）。"""
     ppf = df[(df.scheme == "D+DZ") & (df.loss == "no_loss") & (df.bits == bits)].set_index("cond").packets_per_frame
-    fig, axes = plt.subplots(1, 2, figsize=(TEXT_WIDTH, 2.5))
+    fig, axes = plt.subplots(1, 2, figsize=(TEXT_WIDTH, 2.2))
     ax = axes[0]
     # ロス率は方式の色と紛れないよう，黒と灰の白抜き・塗りつぶしで分ける
     for p, mk, col in [(0.05, "o", "#8a8984"), (0.1, "s", "#222222")]:
@@ -239,7 +239,7 @@ def plot_packets(df: pd.DataFrame, bd: pd.DataFrame, out: Path, bits: int = 4) -
         diff = (t["SDC"] - t["D+DZ+RPS"]).reindex(ppf.index)
         ax.scatter(ppf, diff, marker=mk, s=14, color=col, label=f"$p = {p:g}$", zorder=3)
     ax.axhline(0, color="#8a8984", linewidth=0.8)
-    ax.set_ylabel("BD-agreement: SDC $-$ D+DZ+RPS [pt]")
+    ax.set_ylabel("BD-agreement [pt]\nSDC $-$ D+DZ+RPS")
     ax.legend(loc="upper left", frameon=False)
     ax = axes[1]
     t = df[(df.loss == bern(0.1)) & (df.bits == bits)].pivot_table(index="cond", columns="scheme",
@@ -248,14 +248,14 @@ def plot_packets(df: pd.DataFrame, bd: pd.DataFrame, out: Path, bits: int = 4) -
         ax.scatter(ppf, (t[s] / t["D+DZ"]).reindex(ppf.index), marker=style(s)["marker"], s=16,
                    color=style(s)["color"], label=s, zorder=3)
     ax.axhline(1, color="#8a8984", linewidth=0.8)
-    ax.set_ylabel(f"Data size / D+DZ ($p = 0.1$, {bits} bits)")
+    ax.set_ylabel(f"Data size / D+DZ\n($p = 0.1$, {bits} bits)")
     ax.legend(loc="upper left")
     for ax in axes:
         ax.set_xscale("log")
         ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
         ax.xaxis.set_minor_formatter(NullFormatter())
         ax.set_xlabel(f"Packets per frame of D+DZ ({bits} bits)")
-    fig.tight_layout()
+    fig.tight_layout(w_pad=2.5)
     save(fig, out / "res_packets.pdf")
 
 
@@ -309,23 +309,26 @@ RATE_SETTING_SCHEMES = ["F+Sym", "D+DZ+FEC10", "D+DZ+FEC25", "D+DZ+G10", "D+DZ+G
 
 
 def table_bd_per_setting(bd: pd.DataFrame, loss: str = "bernoulli(p=0.1)", value: str = "bd_agreement",
-                         shown: list[str] | None = None) -> str:
+                         shown: list[str] | None = None, raw_kb: dict | None = None) -> str:
     """行 = 条件、列 = 方式の BD 値（損失条件 loss）。各行の最も良い値（BD-agreement は最大、BD-rate は最小）を太字にする。
-    求められなかった値（一致率の範囲が重ならない）は -- と書く。"""
+    求められなかった値（一致率の範囲が重ならない）は -- と書く。
+    raw_kb（条件 → 量子化前の 1 フレームの中間特徴量の大きさ [KB]）を渡すと，条件名の次の列に入れる。"""
     shown = shown or PER_SETTING_SCHEMES
     t = bd[bd.loss == loss].pivot_table(index="model", columns="scheme", values=value, dropna=False)
     t = t.reindex(columns=shown)
     order = list(dict.fromkeys(bd.model))  # bd_vs_D+DZ.csv は論文の表の順に並んでいる
-    lines = [r"\begin{tabular}{l" + "r" * len(shown) + "}", r"\Hline",
+    raw_head = r"\begin{tabular}[c]{@{}c@{}}Raw size\\{}[KB]\end{tabular} & " if raw_kb else ""
+    lines = [r"\begin{tabular}{l" + "r" * (len(shown) + bool(raw_kb)) + "}", r"\Hline",
              # 列見出しは 2 行に分けて表を本文の幅に収める（例：D+DZ+ / FEC25）。1 行の見出しと上下の中央をそろえる
-             "Setting & " + " & ".join(header2(c) for c in shown) + r" \\", r"\hline"]
+             "Setting & " + raw_head + " & ".join(header2(c) for c in shown) + r" \\", r"\hline"]
     for m in order:
         r = t.loc[m]
         best = r.max() if value == "bd_agreement" else r.min()
         # 表に書く桁（小数 1 桁）で同じ値なら，どちらも太字にする
         cells = ["--" if pd.isna(v) else rf"\textbf{{{num(v)}}}" if round(v, 1) == round(best, 1) else num(v)
                  for v in r]
-        lines.append(f"{THESIS_LABEL.get(m, m)} & " + " & ".join(cells) + r" \\")
+        raw = f"{raw_kb[m]:,.1f} & " if raw_kb else ""
+        lines.append(f"{THESIS_LABEL.get(m, m)} & {raw}" + " & ".join(cells) + r" \\")
     lines += [r"\Hline", r"\end{tabular}"]
     return "\n".join(lines)
 
@@ -354,9 +357,11 @@ def main() -> None:
     plot_gop_curve(gop, out)
     plot_rate_vs_agreement(df, out)
     plot_packets(df, bd, out)
+    # 量子化前の中間特徴量は float32（1 要素 4 バイト）。1 KB = 1000 バイト
+    raw_kb = (df.groupby("cond").num_elements.first() * 4 / 1000).to_dict()
     tex = ("% thesis_figures.py が作る表（手で直さない）\n"
            "% BD 値の表（方式 x 損失条件）\n" + table_bd(bd) + "\n\n"
-           "% 条件ごとの BD-agreement（Bernoulli, p = 0.1）\n" + table_bd_per_setting(bd) + "\n")
+           "% 条件ごとの BD-agreement（Bernoulli, p = 0.1）\n" + table_bd_per_setting(bd, raw_kb=raw_kb) + "\n")
     (out / "res_tables.tex").write_text(tex)
     print(f"wrote {out / 'res_tables.tex'}")
     (out / "app_tables.tex").write_text(appendix_tables(bd))
