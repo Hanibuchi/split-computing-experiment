@@ -12,8 +12,10 @@ packet_loss_plot.py を先に実行して <run_dir>/figures/bd_vs_D+DZ.csv を�
     res_packets.pdf             1 フレームのパケット数と、SDC と D+DZ+RPS の BD-agreement の差・送信量の比（条件ごと）
     res_tables.tex              BD 値の表（方式 × 損失条件、条件ごとの BD-agreement）
     app_tables.tex              付録の表（ロスなしの条件ごとの BD-rate，各損失条件の条件ごとの BD-agreement）
+    per_setting.md              全ての損失条件・方式の条件ごとの BD-rate / BD-agreement（GitHub で読む用）
 
 例:
+    python scripts/thesis_figures.py results/packet_loss_ucf101_thesis          # 公開している結果から作る
     python scripts/thesis_figures.py runs/packet_loss_ucf101_thesis_22283
     python scripts/thesis_figures.py runs/packet_loss_ucf101_thesis_22283 -o ../thesis/figures
 """
@@ -124,7 +126,10 @@ def load(run_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     df["cond"] = [condition_label(m, s) for m, s in zip(df.model, df.split_point)]
     df["num_elements"] = df.feature_shape.map(lambda s: math.prod(int(v) for v in str(s).split("x")))
     df["bpe"] = df.bytes_per_frame * 8 / df.num_elements
-    gop = pd.read_csv(run_dir / "gop_curve.csv")
+    gop_path = run_dir / "gop_curve.csv"
+    if not gop_path.exists():  # results/ に置いた公開用の結果では、大きいので圧縮してある
+        gop_path = run_dir / "gop_curve.csv.gz"
+    gop = pd.read_csv(gop_path)
     bd = pd.read_csv(run_dir / "figures" / "bd_vs_D+DZ.csv")
     return df, gop, bd
 
@@ -344,6 +349,34 @@ def appendix_tables(bd: pd.DataFrame) -> str:
     return "% thesis_figures.py が作る付録の表（手で直さない）\n" + "\n\n".join(parts) + "\n"
 
 
+def per_setting_md(bd: pd.DataFrame) -> str:
+    """全ての損失条件について、条件ごとの BD-rate と BD-agreement を Markdown の表にする（行 = 条件、列 = 方式）。"""
+    shown = [s for s in SCHEMES if s != "D+DZ"]
+    order = list(dict.fromkeys(bd.model))
+    losses = [("ロスなし", "no_loss")]
+    losses += [(f"Bernoulli 損失, p = {p:g}", bern(p)) for p in PS]
+    losses += [(f"単純 Gilbert 損失, p = {p:g}, L = {L}", gil(p, L)) for p in PS for L in (2, 3, 4)]
+    lines = ["# 条件ごとの BD-rate と BD-agreement", "",
+             "`scripts/thesis_figures.py` が作る表（手で直さない）。どの値も同じ条件・損失条件の D+DZ を基準とする。",
+             "BD-rate [%] は負なら送信量が少なく、BD-agreement [pt] は正なら一致率が高い。",
+             "「--」は、一致率の範囲が D+DZ と重ならないなどの理由で BD-rate を求められなかったことを表す。",
+             "「平均」は求められた条件だけの平均で、12 条件に満たないときは条件の数を添える。"]
+    for value, title in [("bd_agreement", "BD-agreement [pt]"), ("bd_rate", "BD-rate [%]")]:
+        lines += ["", f"## {title}"]
+        for label, loss in losses:
+            t = bd[bd.loss == loss].set_index(["model", "scheme"])[value].unstack("scheme").reindex(index=order, columns=shown)
+            lines += ["", f"### {label}", "", "| 条件 | " + " | ".join(shown) + " |", "|---|" + "---:|" * len(shown)]
+            for m in order:
+                cells = ["--" if pd.isna(v) else f"{v:+.1f}" for v in t.loc[m]]
+                lines.append(f"| {THESIS_LABEL.get(m, m)} | " + " | ".join(cells) + " |")
+            cells = []
+            for s in shown:
+                n = int(t[s].notna().sum())
+                cells.append("--" if n == 0 else f"{t[s].mean():+.1f}" + (f" ({n}/{len(t)})" if n < len(t) else ""))
+            lines.append("| **平均** | " + " | ".join(cells) + " |")
+    return "\n".join(lines).replace("-0.0 ", "+0.0 ") + "\n"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("run_dir", type=Path)
@@ -366,6 +399,8 @@ def main() -> None:
     print(f"wrote {out / 'res_tables.tex'}")
     (out / "app_tables.tex").write_text(appendix_tables(bd))
     print(f"wrote {out / 'app_tables.tex'}")
+    (out / "per_setting.md").write_text(per_setting_md(bd), encoding="utf-8")
+    print(f"wrote {out / 'per_setting.md'}")
 
 
 if __name__ == "__main__":
